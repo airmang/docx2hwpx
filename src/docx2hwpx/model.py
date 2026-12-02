@@ -58,13 +58,23 @@ class Bookmark:
 
 
 @dataclass
+class Comment:
+    """A memo anchored on a text range: a start mark and an end mark share cid."""
+    cid: int
+    start: bool
+    blocks: list = field(default_factory=list)
+    author: str = ""
+    date: str | None = None
+
+
+@dataclass
 class Equation:
     latex: str | None  # None: the equation script could not be read
     script: str
     rpr: dict
 
 
-Inline = Union[Text, Field, NoteRef, Hyperlink, Image, Bookmark, Equation]
+Inline = Union[Text, Field, NoteRef, Hyperlink, Image, Bookmark, Equation, Comment]
 
 
 @dataclass

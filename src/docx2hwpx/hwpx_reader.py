@@ -301,6 +301,7 @@ class HwpxReader:
         self.numbering_out: dict[str, dict] = {}  # Word numId -> {"levels": {ilvl: lvl}}
         self._num_ids: dict[tuple, str] = {}
         self.seq = Counter()  # caption numbers (picture/table/equation)
+        self.comment_seq = 0
         self.title = ""
 
     # ------------------------------------------------------------------ package
@@ -353,6 +354,10 @@ class HwpxReader:
         if name:
             head = self.xml(name)
         self.head = head
+        # A document Hangul made from Word keeps Word's line model (targetProgram MS_WORD): its line
+        # percent is a multiple of the font's own line. A native Hangul document measures the line
+        # percent against the character size, which Word expresses as an "at least" line pitch.
+        self.native_lines = True
         self.fonts: dict[str, dict[str, str]] = {}
         self.charpr: dict[str, object] = {}
         self.parapr: dict[str, object] = {}
@@ -395,6 +400,8 @@ class HwpxReader:
                                               el.get("useImage") == "1")
             elif t == "style":
                 self.styles[el.get("id")] = dict(el.attrib)
+            elif t == "compatibleDocument":
+                self.native_lines = (el.get("targetProgram") or "HWP201X") != "MS_WORD"
         if head.find(".//{*}masterPage") is not None:
             self.losses.add("master_page")
 
@@ -614,12 +621,14 @@ class HwpxReader:
                 val //= 2
         if typ == "PERCENT":
             p["line"], p["line_rule"] = max(24, int(round(val * 2.4))), "auto"
+            p["line_pct"] = val
         elif typ == "FIXED":
             p["line"], p["line_rule"] = max(20, tw(val)), "exact"
         elif typ == "AT_LEAST":
             p["line"], p["line_rule"] = max(20, tw(val)), "atLeast"
         else:  # BETWEEN_LINES: font line + gap; approximated against the base font
             p["line"], p["line_rule"] = max(24, int(round(240 * (1 + val / max(base, 100))))), "auto"
+            p["line_gap"] = tw(val)
         tabs = self.tabprs.get(el.get("tabPrIDRef") or "")
         if tabs:
             hang_left = tw(left)
@@ -658,6 +667,8 @@ class HwpxReader:
                 self._num_ids[key] = wid
                 lrpr = self.rpr(cpr) if cpr and cpr in self.charpr else {}
                 lvl_font = (lrpr.get("fonts") or {}).get("eastAsia")
+                if 0xF000 <= ord(ch[0]) <= 0xF0FF and not lvl_font:
+                    lvl_font = "Wingdings"  # Hangul draws its symbol-set bullets from Wingdings
                 self.numbering_out[wid] = {"levels": {
                     i: {"start": 1, "fmt": "bullet", "text": ch, "font": lvl_font, "rpr": None}
                     for i in range(9)}}
@@ -904,6 +915,8 @@ class HwpxReader:
                 pieces.append(cur)
             if ppr.get("jc") in ("center", "right") and not tb.jc:
                 tb.jc = ppr["jc"]
+            elif not tb.jc and ppr.get("ind_left"):  # a table in a line starts at the paragraph's margin
+                tb.indent = ppr["ind_left"] - (ppr.get("ind_hanging") or 0) + (ppr.get("ind_first") or 0)
             pieces.extend(before + [tb] + after)
             cur = new_para(False)
             restart_sink()
@@ -943,6 +956,9 @@ class HwpxReader:
                     if (ch.get("textWrap") or "TOP_AND_BOTTOM") != "TOP_AND_BOTTOM":
                         self.losses.add("floating_table")
                     tb.jc = _obj_align(pos) or tb.jc
+                    if not tb.jc and (pos.get("horzAlign") or "LEFT") == "LEFT" and \
+                            (pos.get("horzRelTo") or "COLUMN") in ("COLUMN", "PARA"):
+                        tb.indent = tw(pos.get("horzOffset"))
                 place_table(tb, inline, self.caption_blocks(ch, ctx))
             elif t == "pic":
                 img = self.read_picture(ch, rpr)
@@ -1005,6 +1021,8 @@ class HwpxReader:
         paras = [b for b in result if isinstance(b, M.Paragraph)]
         for pp in paras:
             pp.mark_rpr = first
+            if self.native_lines and NATIVE_LINE_RULE != "auto":
+                _native_line(pp)
         if heading is not None and paras:
             target = next((pp for pp in paras if _has_content(pp.items)), paras[0])
             if heading["type"] == "OUTLINE":
@@ -1153,7 +1171,17 @@ class HwpxReader:
             elif ft == "CLICK_HERE":
                 self.losses.add("click_here")
             elif ft == "MEMO":
-                self.losses.add("comment")
+                if ctx["where"] in ("body", "cell"):
+                    params = {prm.get("name"): (prm.text or "").strip() for prm in c.iter()
+                              if isinstance(prm.tag, str) and L(prm.tag).endswith("Param")}
+                    self.comment_seq += 1
+                    blocks = self.sub_blocks(c, ctx, "memo")
+                    f["comment"] = self.comment_seq
+                    get_sink().append(M.Comment(cid=self.comment_seq, start=True, blocks=blocks,
+                                                author=params.get("Author") or "",
+                                                date=_iso_date(params.get("CreateDateTime"))))
+                else:
+                    self.losses.add("comment")
             elif ft in ("BOOKMARK",):
                 pass
             else:
@@ -1161,13 +1189,16 @@ class HwpxReader:
             story.fields.append(f)
         elif t == "fieldEnd":
             ref = c.get("beginIDRef")
+            closed = None
             for i in range(len(story.fields) - 1, -1, -1):
                 if ref is None or story.fields[i]["id"] == ref:
-                    del story.fields[i]
+                    closed = story.fields.pop(i)
                     break
             else:
                 if story.fields:
-                    story.fields.pop()
+                    closed = story.fields.pop()
+            if closed and closed.get("comment"):
+                get_sink().append(M.Comment(cid=closed["comment"], start=False))
         elif t == "bookmark":
             name = c.get("name")
             if name:
@@ -1308,6 +1339,10 @@ class HwpxReader:
                 sink.append(img)
                 self.losses.add("grouped_picture")
                 kept = True
+        before, after = self.caption_blocks(el, ctx)
+        if before or after:
+            para.after.extend(before + after)
+            kept = True
         if not kept:
             self.losses.add("shape")
 
@@ -1463,6 +1498,33 @@ class HwpxReader:
 
 # ----------------------------------------------------------------------------- helpers
 
+# How a native Hangul line percent goes to Word: "atLeast" (pitch = largest character x percent) or
+# "auto" (percent x 2.4, what Hangul's own .docx export writes). Measurement scripts may switch it.
+NATIVE_LINE_RULE = "atLeast"
+
+
+def _max_size(items: list, default: int) -> int:
+    best = 0
+    for it in items:
+        if isinstance(it, M.Text) and it.text.strip():
+            best = max(best, it.rpr.get("sz") or 0)
+        elif isinstance(it, (M.Field, M.NoteRef)):
+            best = max(best, it.rpr.get("sz") or 0)
+        elif isinstance(it, M.Hyperlink):
+            best = max(best, _max_size(it.items, 0))
+    return best or default
+
+
+def _native_line(para: M.Paragraph) -> None:
+    """Hangul's line pitch (character size x percent, or size + gap) as Word's at-least line."""
+    ppr = para.ppr
+    size = _max_size(para.items, para.mark_rpr.get("sz") or 20) * 10  # twips
+    if ppr.get("line_pct"):
+        ppr["line"], ppr["line_rule"] = max(20, int(round(size * ppr["line_pct"] / 100))), NATIVE_LINE_RULE
+    elif ppr.get("line_gap") is not None:
+        ppr["line"], ppr["line_rule"] = max(20, size + ppr["line_gap"]), NATIVE_LINE_RULE
+
+
 def _has_content(items: list) -> bool:
     for it in items:
         if isinstance(it, M.Text):
@@ -1523,6 +1585,17 @@ def _anchor(obj, pos) -> dict:
     if om is not None:
         out["dist"] = {s: to_int(om.get(s)) * 127 for s in ("left", "right", "top", "bottom")}
     return out
+
+
+def _iso_date(v: str | None) -> str | None:
+    """'2024-05-01 10:20:30' and similar -> '2024-05-01T10:20:30Z'; None when unreadable."""
+    m = re.match(r"\s*(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?", v or "")
+    if not m:
+        return None
+    y, mo, d, h, mi, sec = (int(x) if x else 0 for x in m.groups())
+    if not (1 <= mo <= 12 and 1 <= d <= 31 and h < 24 and mi < 60 and sec < 60):
+        return None
+    return f"{y:04d}-{mo:02d}-{d:02d}T{h:02d}:{mi:02d}:{sec:02d}Z"
 
 
 def _sniff_image(data: bytes) -> str | None:

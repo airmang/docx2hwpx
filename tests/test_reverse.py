@@ -253,7 +253,10 @@ def test_unsupported_hangul_features_are_reported_and_text_kept(tmp_path):
         '</hp:p></hp:subList></hp:drawText></hp:rect></hp:run>'
         '<hp:run charPrIDRef="0"><hp:ctrl><hp:fieldBegin id="77" type="CLICK_HERE" name=""/></hp:ctrl>'
         '<hp:t>누름틀글</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="77"/></hp:ctrl></hp:run>'
-        '<hp:run charPrIDRef="0"><hp:ctrl><hp:fieldBegin id="78" type="MEMO" name=""/></hp:ctrl>'
+        '<hp:run charPrIDRef="0"><hp:ctrl><hp:fieldBegin id="78" type="MEMO" name="">'
+        '<hp:parameters><hp:stringParam name="Author">가상작성자</hp:stringParam></hp:parameters>'
+        '<hp:subList><hp:p paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>메모내용</hp:t></hp:run></hp:p>'
+        '</hp:subList></hp:fieldBegin></hp:ctrl>'
         '<hp:t>메모붙은글</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="78"/></hp:ctrl></hp:run>'
         '<hp:run charPrIDRef="0"><hp:chart id="12"/></hp:run>'
     )
@@ -261,7 +264,8 @@ def test_unsupported_hangul_features_are_reported_and_text_kept(tmp_path):
     r = convert(src, tmp_path / "u.docx")
     assert r.ok, r.error
     got = {loss.feature: loss for loss in r.losses}
-    assert {"equation_omml", "shape", "textbox", "click_here", "comment", "chart"} <= set(got)
+    assert {"equation_omml", "shape", "textbox", "click_here", "chart"} <= set(got)
+    assert "comment" not in got  # a Hangul memo becomes a Word comment
     assert got["shape"].kind == "dropped" and got["textbox"].kind == "changed"
     assert all(re.search(r"[가-힣]", loss.label) for loss in r.losses)
     z = zipfile.ZipFile(r.output)
@@ -269,6 +273,10 @@ def test_unsupported_hangul_features_are_reported_and_text_kept(tmp_path):
     text = docx_body_text(z)
     for s in ("글상자안글", "누름틀글", "메모붙은글"):
         assert s in text
+    comments = xml(z, "word/comments.xml")
+    c = comments.find(W + "comment")
+    assert c.get(W + "author") == "가상작성자" and "메모내용" in "".join(t.text or "" for t in c.iter(W + "t"))
+    assert doc.find(f".//{W}commentRangeStart") is not None and doc.find(f".//{W}commentReference") is not None
     m = "http://schemas.openxmlformats.org/officeDocument/2006/math"
     assert doc.find(f".//{{{m}}}oMath/{{{m}}}f") is not None  # a real Word fraction
 

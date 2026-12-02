@@ -89,6 +89,8 @@ class DocxWriter:
         self.parts: list[Part] = []
         self.footnotes: list = []  # (id, blocks)
         self.endnotes: list = []
+        self.comments: dict[int, tuple] = {}  # model cid -> (word id, comment)
+        self._comment_ends: set[int] = set()
         self.doc_pr_id = 0
         self.bookmark_id = 0
         self.bookmark_names: set[str] = set()
@@ -124,6 +126,11 @@ class DocxWriter:
                 else:
                     ppr.append(sect_pr)
         _fix_tables(body)
+        if len(self._comment_ends) < len(self.comments):  # a memo whose range never closed
+            last_p = body.findall(W + "p")[-1] if body.findall(W + "p") else self.tiny_paragraph(body)
+            for cid, (wid, _) in self.comments.items():
+                if cid not in self._comment_ends:
+                    self.write_comment_mark(last_p, M.Comment(cid=cid, start=False), "body")
         self.report(0.9, "Word 문서로 묶는 중")
         return self.package()
 
@@ -162,6 +169,10 @@ class DocxWriter:
             part = self.notes_part(kind, notes)
             main.rel(REL_BASE + kind + "s", kind + "s.xml")
             add(part, CT_MAIN + kind + "s+xml")
+        if self.comments:
+            part = self.comments_part()
+            main.rel(REL_BASE + "comments", "comments.xml")
+            add(part, CT_MAIN + "comments+xml")
         for part in self.parts:  # headers / footers
             kind = "header" if part.root.tag == W + "hdr" else "footer"
             add(part, CT_MAIN + kind + "+xml")
@@ -357,6 +368,8 @@ class DocxWriter:
                 self.write_bookmark(p, it.name)
             elif isinstance(it, M.Equation):
                 self.write_equation(p, it)
+            elif isinstance(it, M.Comment):
+                self.write_comment_mark(p, it, story)
 
     def write_text(self, p, text: str, rpr: dict, extra: dict | None = None) -> None:
         if not text:
@@ -400,6 +413,24 @@ class DocxWriter:
         r = w("r", None, p)
         self.rpr(r, ref.rpr, extra={"vertAlign": "superscript"})
         w("footnoteReference" if ref.kind == "footnote" else "endnoteReference", {"id": nid}, r)
+
+    def write_comment_mark(self, p, c: M.Comment, story: str) -> None:
+        if story not in ("body", "cell"):
+            return
+        if c.start:
+            if c.cid in self.comments:
+                return
+            wid = len(self.comments)
+            self.comments[c.cid] = (wid, c)
+            w("commentRangeStart", {"id": wid}, p)
+            return
+        if c.cid not in self.comments or c.cid in self._comment_ends:
+            return
+        wid = self.comments[c.cid][0]
+        self._comment_ends.add(c.cid)
+        w("commentRangeEnd", {"id": wid}, p)
+        r = w("r", None, p)
+        w("commentReference", {"id": wid}, r)
 
     def write_bookmark(self, p, name: str) -> None:
         clean = re.sub(r"[^\w]", "_", name)[:40] or "_bm"
@@ -679,6 +710,27 @@ class DocxWriter:
             _fix_tables(n)
         return part
 
+    def comments_part(self) -> Part:
+        root = w("comments")
+        part = Part("word/comments.xml", root)
+        for wid, c in sorted(self.comments.values(), key=lambda x: x[0]):
+            author = (c.author or "").strip() or "한글 메모"
+            initials = "".join(ch for ch in author if not ch.isspace())[:2]
+            el = w("comment", {"id": wid, "author": author, "date": c.date, "initials": initials}, root)
+            self.write_blocks(el, c.blocks or [], part, story="comment")
+            if not len(el):
+                w("p", None, el)
+            first_p = el.find(W + "p")
+            r = w("r")
+            w("annotationRef", None, r)
+            ppr = first_p.find(W + "pPr")
+            if ppr is not None:
+                ppr.addnext(r)
+            else:
+                first_p.insert(0, r)
+            _fix_tables(el)
+        return part
+
     # ------------------------------------------------------------------ fixed parts
     def styles_xml(self):
         root = w("styles")
@@ -830,7 +882,8 @@ def _fix_tables(container) -> None:
             rp = etree.SubElement(ppr, W + "rPr")
             etree.SubElement(rp, W + "sz", {W + "val": "2"})
             a.addnext(p)
-    if container.tag == W + "tc" or container.tag in (W + "hdr", W + "ftr", W + "footnote", W + "endnote"):
+    if container.tag == W + "tc" or container.tag in (W + "hdr", W + "ftr", W + "footnote", W + "endnote",
+                                                      W + "comment"):
         last = container[-1] if len(container) else None
         if last is None or last.tag not in (W + "p",):
             if last is not None and last.tag == W + "tcPr" and container.tag == W + "tc":

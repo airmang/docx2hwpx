@@ -55,6 +55,10 @@ def start():
         hwp.XHwpWindows.Item(0).Visible = False
     except Exception:  # noqa: BLE001
         pass
+    try:  # answer Hangul's message boxes (OK / Yes) instead of waiting on a hidden window
+        hwp.SetMessageBoxMode(0x2FFF1)
+    except Exception:  # noqa: BLE001
+        pass
     return hwp, mine
 
 
