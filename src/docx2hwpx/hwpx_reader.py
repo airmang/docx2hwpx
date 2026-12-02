@@ -665,12 +665,12 @@ class HwpxReader:
             if wid is None:
                 wid = str(len(self._num_ids) + 1)
                 self._num_ids[key] = wid
-                lrpr = self.rpr(cpr) if cpr and cpr in self.charpr else {}
-                lvl_font = (lrpr.get("fonts") or {}).get("eastAsia")
-                if 0xF000 <= ord(ch[0]) <= 0xF0FF and not lvl_font:
+                lrpr = self.rpr(cpr) if cpr and cpr in self.charpr else None
+                lvl_font = None
+                if 0xF000 <= ord(ch[0]) <= 0xF0FF and lrpr is None:
                     lvl_font = "Wingdings"  # Hangul draws its symbol-set bullets from Wingdings
                 self.numbering_out[wid] = {"levels": {
-                    i: {"start": 1, "fmt": "bullet", "text": ch, "font": lvl_font, "rpr": None}
+                    i: {"start": 1, "fmt": "bullet", "text": ch, "font": lvl_font, "rpr": lrpr}
                     for i in range(9)}}
             return (wid, level)
         if src is None:
@@ -1030,6 +1030,10 @@ class HwpxReader:
             num = self.list_num(heading, ctx["sec_ctx"], first)
             if num is not None:
                 target.num = num
+                lv = self.numbering_out[num[0]]["levels"].get(num[1])
+                if lv is not None:  # Hangul puts the text at the hanging indent: Word's tab after the number
+                    key = "_hang" if target.ppr.get("ind_hanging") else "_flat"
+                    lv[key] = lv.get(key, 0) + 1
         if result and result[0] is not para:
             head = result[0]
             if para.page_break:

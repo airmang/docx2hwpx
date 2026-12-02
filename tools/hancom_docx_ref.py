@@ -41,6 +41,35 @@ def kill(mine: set[int]) -> None:
         subprocess.run(["taskkill", "/PID", str(p), "/F"], capture_output=True)
 
 
+def answer_dialogs(get_mine, stop: threading.Event) -> None:
+    """Press Enter (the default '계속') on Hangul's '호환 문서' box ("layout may change, keep saving?").
+
+    It is a WPF window that SetMessageBoxMode does not answer, so a hidden Hangul waits on it forever
+    when saving DOCX of most real documents.
+    """
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+
+    while not stop.wait(0.3):
+        mine = get_mine()
+        found: list[int] = []
+
+        def cb(h, _):
+            _, pid = win32process.GetWindowThreadProcessId(h)
+            if pid in mine and win32gui.IsWindowVisible(h) and win32gui.GetWindowText(h) == "호환 문서":
+                found.append(h)
+
+        try:
+            win32gui.EnumWindows(cb, None)
+        except Exception:  # noqa: BLE001
+            continue
+        for h in found:
+            win32api.PostMessage(h, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+            win32api.PostMessage(h, win32con.WM_KEYUP, win32con.VK_RETURN, 0xC0000000)
+
+
 def start():
     before = pids()
     if before:
@@ -91,6 +120,8 @@ def main(argv: list[str]) -> int:
 
     pythoncom.CoInitialize()
     hwp, mine = start()
+    stop = threading.Event()
+    threading.Thread(target=answer_dialogs, args=(lambda: mine, stop), daemon=True).start()
     log = open(out / "ref.jsonl", "a", encoding="utf-8")
 
     def pages_png(png_dir: Path, stem: str, rec: dict) -> None:
@@ -162,6 +193,7 @@ def main(argv: list[str]) -> int:
                     pages_png(out / "reopen" / label, path.stem, rec)
             run("reopen", path, body)
 
+    stop.set()
     try:
         hwp.Quit()
     except Exception:  # noqa: BLE001

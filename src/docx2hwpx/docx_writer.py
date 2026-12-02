@@ -807,7 +807,8 @@ class DocxWriter:
                 el = w("lvl", {"ilvl": i}, an)
                 w("start", {"val": max(0, int(lv.get("start", 1)))}, el)
                 w("numFmt", {"val": lv.get("fmt") or "decimal"}, el)
-                w("suff", {"val": lv.get("suff") or "space"}, el)
+                suff = lv.get("suff") or ("tab" if lv.get("_hang", 0) >= max(1, lv.get("_flat", 0)) else "space")
+                w("suff", {"val": suff}, el)
                 w("lvlText", {"val": lv.get("text") or ""}, el)
                 w("lvlJc", {"val": lv.get("jc") or "left"}, el)
                 if lv.get("rpr"):
