@@ -1,4 +1,6 @@
-"""`python -m docx2hwpx` — 인자가 없으면 창을 열고, 파일을 주면 명령줄에서 바로 변환한다."""
+"""`python -m docx2hwpx` — 인자가 없으면 창을 열고, 파일을 주면 명령줄에서 바로 변환한다.
+
+워드(.docx)는 한글(.hwpx)로, 한글(.hwpx, .hwp)은 워드(.docx)로 바꾼다. 방향은 원본 확장자로 정한다."""
 from __future__ import annotations
 
 import argparse
@@ -26,13 +28,15 @@ def _fix_streams() -> None:
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="docx2hwpx",
-        description="워드(.docx) 파일을 한글(.hwpx) 파일로 바꿉니다. 인자 없이 실행하면 창이 열립니다.")
-    p.add_argument("inputs", nargs="*", metavar="입력.docx", help="변환할 워드 파일")
-    p.add_argument("-o", "--output", metavar="출력.hwpx", help="저장할 파일 이름 (입력이 하나일 때만)")
-    p.add_argument("--overwrite", action="store_true", help="같은 이름의 .hwpx 가 있으면 덮어씀")
+        description="워드(.docx)는 한글(.hwpx)로, 한글(.hwpx, .hwp)은 워드(.docx)로 바꿉니다. "
+                    "인자 없이 실행하면 창이 열립니다.")
+    p.add_argument("inputs", nargs="*", metavar="입력파일", help="변환할 워드(.docx) 또는 한글(.hwpx, .hwp) 파일")
+    p.add_argument("-o", "--output", metavar="출력파일",
+                   help="저장할 파일 이름 (입력이 하나일 때만; 워드 원본은 .hwpx, 한글 원본은 .docx)")
+    p.add_argument("--overwrite", action="store_true", help="같은 이름의 결과 파일이 있으면 덮어씀")
     p.add_argument("--version", action="store_true", help="버전을 보여 주고 끝냄")
     p.add_argument("--selftest", metavar="결과파일", help=argparse.SUPPRESS)
-    p.add_argument("--selftest-docx", metavar="입력.docx", help=argparse.SUPPRESS)
+    p.add_argument("--selftest-docx", metavar="입력파일", help=argparse.SUPPRESS)
     return p
 
 
@@ -40,7 +44,7 @@ def _print_result(res) -> None:
     if res.ok:
         print(f"완료: {res.source} -> {res.output}  ({res.seconds:.1f}초)")
         if res.losses:
-            print("  한글로 옮기지 못했거나 달라진 부분:")
+            print("  옮기지 못했거나 달라진 부분:")
             for loss in res.losses:
                 mark = "빠짐" if loss.kind == "dropped" else "달라짐"
                 print(f"   - [{mark}] {loss.label}")
@@ -51,7 +55,7 @@ def _print_result(res) -> None:
 
 
 def run_cli(args: argparse.Namespace) -> int:
-    from .gui import expand_inputs, unique_output_path
+    from .gui import expand_inputs, target_suffix, unique_output_path
 
     inputs = [Path(x) for x in args.inputs]
     missing = [p for p in inputs if not p.exists()]
@@ -67,7 +71,7 @@ def run_cli(args: argparse.Namespace) -> int:
     else:
         sources = expand_inputs(inputs)
         if not sources:
-            print("변환할 .docx 파일이 없습니다.")
+            print("변환할 파일(.docx, .hwpx, .hwp)이 없습니다.")
             return 2
     bad = 0
     reserved: list[Path] = []
@@ -75,7 +79,7 @@ def run_cli(args: argparse.Namespace) -> int:
         if args.output:
             out = Path(args.output)
         elif args.overwrite:
-            out = src.with_suffix(".hwpx")
+            out = src.with_suffix(target_suffix(src))
         else:
             out = unique_output_path(src, None, reserved)
             reserved.append(out)
@@ -98,6 +102,9 @@ def selftest(result_path: str, docx: str | None = None) -> int:
         import lxml.etree  # noqa: F401
         import PIL.Image  # noqa: F401
         import docx2hwpx.core  # noqa: F401
+        import docx2hwpx.docx_writer  # noqa: F401
+        import docx2hwpx.hwpx_reader  # noqa: F401
+        import docx2hwpx.omml  # noqa: F401
         import hwpx  # noqa: F401
         lines.append("imports: OK")
         import importlib
@@ -126,8 +133,10 @@ def selftest(result_path: str, docx: str | None = None) -> int:
         if docx:
             import tempfile
 
+            from .gui import target_suffix
+
             with tempfile.TemporaryDirectory() as td:
-                res = convert(docx, Path(td) / "t.hwpx")
+                res = convert(docx, Path(td) / ("t" + target_suffix(Path(docx))))
                 lines.append(f"convert: {'OK' if res.ok else 'FAIL'} {res.error or ''} losses={len(res.losses)}")
                 ok = ok and res.ok
     except Exception as e:  # noqa: BLE001
@@ -145,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     _fix_streams()
     args = _build_parser().parse_args(argv)
     if args.version:
-        print(f"워드 → 한글 변환기 {__version__}")
+        print(f"워드↔한글 변환기 {__version__}")
         return 0
     if args.selftest:
         return selftest(args.selftest, args.selftest_docx)

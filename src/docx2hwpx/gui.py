@@ -1,4 +1,4 @@
-"""워드 → 한글 변환기: 창 화면 (tkinter + ttk + tkinterdnd2).
+"""워드↔한글 변환기: 창 화면 (tkinter + ttk + tkinterdnd2).
 
 화면 문구는 모두 한국어다. 변환은 별도 스레드에서 돌리고, 화면 갱신은 메인 스레드에서만 한다.
 """
@@ -18,7 +18,7 @@ from typing import Iterable
 from . import __version__
 from .api import ConversionResult, convert
 
-APP_TITLE = "워드 → 한글 변환기"
+APP_TITLE = "워드↔한글 변환기"
 FONT_FAMILY = "Malgun Gothic"
 
 ST_WAIT = "대기"
@@ -32,24 +32,45 @@ SAME_FOLDER_LABEL = "원본과 같은 폴더"
 
 # --------------------------------------------------------------------------- 화면과 무관한 도우미
 
+def _is_lock_name(name: str) -> bool:
+    return name.startswith("~$") or name.startswith(".~")
+
+
 def is_word_file(path: Path) -> bool:
     """변환 대상 .docx 인가. 워드가 열어 둔 임시(잠금) 파일 `~$...` 은 제외."""
-    name = path.name
-    return path.suffix.lower() == ".docx" and not name.startswith("~$")
+    return path.suffix.lower() == ".docx" and not _is_lock_name(path.name)
+
+
+def is_hangul_file(path: Path) -> bool:
+    """변환 대상 한글 문서(.hwpx, .hwp)인가. 잠금·임시 파일은 제외."""
+    return path.suffix.lower() in (".hwpx", ".hwp") and not _is_lock_name(path.name)
+
+
+def is_input_file(path: Path) -> bool:
+    return is_word_file(path) or is_hangul_file(path)
+
+
+def target_suffix(source: Path) -> str:
+    """원본 확장자로 정해지는 결과 확장자: 워드 -> .hwpx, 한글 -> .docx."""
+    return ".hwpx" if Path(source).suffix.lower() == ".docx" else ".docx"
+
+
+def direction_label(source: Path) -> str:
+    return "워드→한글" if Path(source).suffix.lower() == ".docx" else "한글→워드"
 
 
 def expand_inputs(paths: Iterable[str | os.PathLike]) -> list[Path]:
-    """끌어다 놓은/고른 경로를 .docx 파일 목록으로 펼친다.
+    """끌어다 놓은/고른 경로를 변환할 파일(.docx, .hwpx, .hwp) 목록으로 펼친다.
 
-    폴더는 안쪽(하위 폴더 포함)의 .docx 를 이름순으로 가져온다. `~$` 잠금 파일과
-    .docx 가 아닌 파일은 건너뛰고, 같은 파일이 두 번 나오지 않게 한다.
+    폴더는 안쪽(하위 폴더 포함)의 대상 파일을 이름순으로 가져온다. `~$` 잠금 파일과
+    대상이 아닌 파일은 건너뛰고, 같은 파일이 두 번 나오지 않게 한다.
     """
     seen: set[str] = set()
     result: list[Path] = []
 
     def add(p: Path) -> None:
         key = os.path.normcase(os.path.abspath(p))
-        if key not in seen and is_word_file(p):
+        if key not in seen and is_input_file(p):
             seen.add(key)
             result.append(Path(os.path.abspath(p)))
 
@@ -69,7 +90,8 @@ def expand_inputs(paths: Iterable[str | os.PathLike]) -> list[Path]:
 
 def unique_output_path(source: Path, out_dir: Path | None = None,
                        reserved: Iterable[Path] = ()) -> Path:
-    """`이름.hwpx`, 이미 있으면 `이름 (1).hwpx`, `이름 (2).hwpx` … 로 비어 있는 경로를 돌려준다.
+    """`이름.hwpx`(한글 원본이면 `이름.docx`), 이미 있으면 `이름 (1).hwpx`, `이름 (2).hwpx` … 로
+    비어 있는 경로를 돌려준다.
 
     out_dir 이 None 이면 원본과 같은 폴더. reserved 는 이번 작업에서 이미 쓰기로 한 경로.
     """
@@ -81,11 +103,12 @@ def unique_output_path(source: Path, out_dir: Path | None = None,
     def free(p: Path) -> bool:
         return not p.exists() and os.path.normcase(os.path.abspath(p)) not in taken
 
-    cand = folder / f"{stem}.hwpx"
+    ext = target_suffix(source)
+    cand = folder / f"{stem}{ext}"
     n = 0
     while not free(cand):
         n += 1
-        cand = folder / f"{stem} ({n}).hwpx"
+        cand = folder / f"{stem} ({n}){ext}"
     return cand
 
 
@@ -108,7 +131,7 @@ def detail_text(result: ConversionResult | None, status: str) -> str:
     lines = [f"저장했습니다: {result.output}"]
     if result.losses:
         lines.append("")
-        lines.append("한글로 옮기지 못했거나 달라진 부분이 있습니다. 한글에서 열어 확인해 보세요.")
+        lines.append("옮기지 못했거나 달라진 부분이 있습니다. 결과 파일을 열어 확인해 보세요.")
         for loss in result.losses:
             mark = "빠짐" if loss.kind == "dropped" else "달라짐"
             lines.append(f"  - [{mark}] {loss.label}")
@@ -246,14 +269,16 @@ class App:
         # 목록
         mid = ttk.Frame(outer)
         mid.pack(fill="both", expand=True, pady=(10, 0))
-        cols = ("file", "status", "where")
+        cols = ("file", "dir", "status", "where")
         self.tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="extended", height=8)
-        self.tree.heading("file", text="워드 파일")
+        self.tree.heading("file", text="원본 파일")
+        self.tree.heading("dir", text="방향")
         self.tree.heading("status", text="상태")
-        self.tree.heading("where", text="저장된 한글 파일(다른 폴더면 전체 경로)")
-        self.tree.column("file", width=330, anchor="w")
+        self.tree.heading("where", text="저장된 파일(다른 폴더면 전체 경로)")
+        self.tree.column("file", width=300, anchor="w")
+        self.tree.column("dir", width=90, anchor="center", stretch=False)
         self.tree.column("status", width=90, anchor="center", stretch=False)
-        self.tree.column("where", width=330, anchor="w")
+        self.tree.column("where", width=300, anchor="w")
         sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -264,7 +289,7 @@ class App:
         self.tree.tag_configure("run", foreground="#1f5fbf")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._on_select())
         self.tree.bind("<Double-1>", lambda e: self.open_hwpx())
-        self.hint = tk.Label(mid, text="여기에 워드 파일(.docx)이나 폴더를\n끌어다 놓거나, [파일 추가]를 누르세요.",
+        self.hint = tk.Label(mid, text="여기에 워드 파일(.docx), 한글 파일(.hwpx, .hwp)이나\n폴더를 끌어다 놓거나, [파일 추가]를 누르세요.",
                              font=self.font_hint, fg="#8a8a8a", justify="center")
         self.hint.place(relx=0.5, rely=0.5, anchor="center")
 
@@ -283,7 +308,7 @@ class App:
         self.btn_browse.grid(row=0, column=3)
         dest.columnconfigure(2, weight=1)
         ttk.Label(dest, style="Hint.TLabel",
-                  text="이름은 같고 .hwpx 로 저장됩니다. 같은 이름이 이미 있으면 '이름 (1).hwpx' 처럼 새 이름을 씁니다. 기존 파일은 덮어쓰지 않습니다."
+                  text="워드는 .hwpx 로, 한글은 .docx 로 같은 이름에 저장됩니다. 같은 이름이 이미 있으면 '이름 (1)' 처럼 새 이름을 씁니다. 기존 파일은 덮어쓰지 않습니다."
                   ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
         # 자세한 내용
@@ -310,7 +335,7 @@ class App:
         self.btn_convert.pack(side="left")
         self.btn_open_folder = ttk.Button(btns, text="폴더 열기", command=self.open_folder)
         self.btn_open_folder.pack(side="left", padx=(14, 0))
-        self.btn_open_hwpx = ttk.Button(btns, text="한/글로 열기", command=self.open_hwpx)
+        self.btn_open_hwpx = ttk.Button(btns, text="결과 열기", command=self.open_hwpx)
         self.btn_open_hwpx.pack(side="left", padx=(6, 0))
         ttk.Button(btns, text="정보", command=self.show_about).pack(side="right")
 
@@ -351,13 +376,14 @@ class App:
     # ---- 목록 관리
     def add_files(self) -> None:
         files = filedialog.askopenfilenames(
-            parent=self.root, title="변환할 워드 파일 고르기",
-            filetypes=[("워드 문서", "*.docx"), ("모든 파일", "*.*")])
+            parent=self.root, title="변환할 파일 고르기",
+            filetypes=[("워드·한글 문서", "*.docx *.hwpx *.hwp"), ("워드 문서", "*.docx"),
+                       ("한글 문서", "*.hwpx *.hwp"), ("모든 파일", "*.*")])
         if files:
             self.add_paths(self.root.tk.splitlist(files) if isinstance(files, str) else files)
 
     def add_folder(self) -> None:
-        folder = filedialog.askdirectory(parent=self.root, title="워드 파일이 들어 있는 폴더 고르기")
+        folder = filedialog.askdirectory(parent=self.root, title="워드·한글 파일이 들어 있는 폴더 고르기")
         if folder:
             self.add_paths([folder])
 
@@ -373,7 +399,7 @@ class App:
         if added:
             self.status_var.set(f"{added}개를 추가했습니다. [변환]을 누르세요.")
         elif not found:
-            self.status_var.set("추가할 .docx 파일이 없습니다. (워드 파일이나 그 파일이 든 폴더를 놓아 주세요)")
+            self.status_var.set("추가할 파일이 없습니다. (워드 .docx, 한글 .hwpx/.hwp 파일이나 그 파일이 든 폴더를 놓아 주세요)")
         else:
             self.status_var.set("이미 목록에 있는 파일입니다.")
         self._refresh_buttons()
@@ -381,7 +407,7 @@ class App:
 
     def _add_item(self, path: Path) -> Item:
         item = Item(source=path)
-        iid = self.tree.insert("", "end", values=(path.name, ST_WAIT, ""))
+        iid = self.tree.insert("", "end", values=(path.name, direction_label(path), ST_WAIT, ""))
         item.iid = iid
         self.items[iid] = item
         self.order.append(iid)
@@ -416,7 +442,7 @@ class App:
         self._refresh_buttons()
 
     def choose_folder(self) -> None:
-        folder = filedialog.askdirectory(parent=self.root, title="한글 파일을 저장할 폴더 고르기")
+        folder = filedialog.askdirectory(parent=self.root, title="결과 파일을 저장할 폴더 고르기")
         if folder:
             self.out_dir = Path(folder)
             self._set_entry(str(self.out_dir))
@@ -441,7 +467,7 @@ class App:
             return
         todo = [self.items[i] for i in self.order if self.items[i].status in (ST_WAIT, ST_FAIL)]
         if not todo:
-            messagebox.showinfo(APP_TITLE, "변환할 파일이 없습니다.\n[파일 추가]로 워드 파일을 넣어 주세요.", parent=self.root)
+            messagebox.showinfo(APP_TITLE, "변환할 파일이 없습니다.\n[파일 추가]로 워드·한글 파일을 넣어 주세요.", parent=self.root)
             return
         target = self._target_dir()
         if target is not None:
@@ -543,7 +569,8 @@ class App:
             it.output = None
             where = ""
         tag = {ST_OK: "ok", ST_PART: "part", ST_FAIL: "fail", ST_RUN: "run"}.get(status, "")
-        self.tree.item(it.iid, values=(it.source.name, status, where), tags=(tag,) if tag else ())
+        self.tree.item(it.iid, values=(it.source.name, direction_label(it.source), status, where),
+                       tags=(tag,) if tag else ())
         self._refresh_buttons()
 
     # ---- 자세한 내용, 단추 상태
@@ -610,7 +637,8 @@ class App:
             messagebox.showinfo(APP_TITLE, f"윈도우에서만 열 수 있습니다.\n{path}", parent=self.root)
         except OSError as e:
             messagebox.showerror(APP_TITLE, f"열지 못했습니다.\n{path}\n\n{e}\n\n"
-                                 ".hwpx 를 여는 프로그램(한/글)이 설치되어 있는지 확인해 주세요.", parent=self.root)
+                                 "이 파일을 여는 프로그램(.hwpx 는 한/글, .docx 는 워드 등)이 설치되어 있는지 "
+                                 "확인해 주세요.", parent=self.root)
 
     # ---- 정보, 닫기
     def show_about(self) -> None:
@@ -629,8 +657,8 @@ class App:
         ttk.Label(f, text=f"버전 {__version__}").pack(anchor="w", pady=(4, 0))
         ttk.Label(f, text="python-hwpx 기반" + (f" (엔진 {engine})" if engine else "")).pack(anchor="w", pady=(2, 0))
         ttk.Label(f, style="Hint.TLabel", justify="left", wraplength=360,
-                  text="워드(.docx) 문서를 한글(.hwpx) 문서로 바꿉니다.\n"
-                       "원본 파일은 건드리지 않고, 기존 파일을 덮어쓰지 않습니다.").pack(anchor="w", pady=(12, 0))
+                  text="워드(.docx) 문서를 한글(.hwpx) 문서로, 한글(.hwpx, .hwp) 문서를 워드(.docx) "
+                       "문서로 바꿉니다.\n원본 파일은 건드리지 않고, 기존 파일을 덮어쓰지 않습니다.").pack(anchor="w", pady=(12, 0))
         ttk.Label(f, style="Hint.TLabel", justify="left", wraplength=360,
                   text="Apache License 2.0 오픈소스 프로그램입니다.\n"
                        "함께 들어간 라이브러리의 사용권은 THIRD_PARTY_NOTICES.md 에 있습니다.\n"
