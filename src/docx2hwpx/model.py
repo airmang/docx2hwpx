@@ -152,6 +152,7 @@ class Section:
     gutter_top: bool = False
     page_borders: dict | None = None  # side -> (val, sz, color, space); "offset_from": page|text
     footnote_pr: dict | None = None  # {"fmt", "restart", "start", "pos"}
+    background: "Image | None" = None  # Hangul -> Word: a page background picture (drawn behind the text)
     endnote_pr: dict | None = None
     headers: HeaderFooterSet = field(default_factory=HeaderFooterSet)
     footers: HeaderFooterSet = field(default_factory=HeaderFooterSet)

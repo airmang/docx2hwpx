@@ -611,6 +611,15 @@ class DocxWriter:
         sp = w("sectPr")
         even = self.model.even_odd_headers
         hide = set(getattr(sec, "hide_first", ()) or ())
+        bg = None
+        if sec.background is not None:  # Word draws a page picture from the header, behind the text
+            bg = M.Paragraph(ppr={"before": 0, "after": 0, "line": 20, "line_rule": "exact"}, mark_rpr={"sz": 2},
+                             items=[sec.background])
+            hf = sec.headers
+            hf.default = [bg] + list(hf.default or [])
+            if hf.even is not None:
+                hf.even = [bg] + list(hf.even)
+            sec.background = None
         for kind, hf in (("header", sec.headers), ("footer", sec.footers)):
             slots = []
             if hf.default is not None:
@@ -625,6 +634,8 @@ class DocxWriter:
                 first = [] if hidden else (hf.default or [])
                 if kind == "footer" and "pagenum" in hide and not hidden:
                     first = _without_page_fields(first)
+                if kind == "header" and hidden and bg is not None:
+                    first = [bg]
                 slots.append(("first", first))
             for typ, blocks in slots:
                 rid = self.header_part(kind, blocks)

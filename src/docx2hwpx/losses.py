@@ -49,6 +49,7 @@ CATALOG: dict[str, tuple[str, str]] = {
     "doc_history": ("dropped", "문서 이력 {n}개가 빠졌습니다"),
     "presentation": ("dropped", "프레젠테이션 설정 {n}개가 빠졌습니다"),
     "picture_effect": ("changed", "그림 효과 {n}개가 빠졌습니다"),
+    "page_background": ("dropped", "쪽 배경 그림 {n}개가 빠졌습니다"),
     "hwp_other": ("dropped", "한글 문서에서 읽지 못한 내용 {n}곳이 빠졌습니다"),
 }
 

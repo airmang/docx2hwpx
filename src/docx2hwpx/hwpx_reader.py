@@ -430,8 +430,12 @@ class HwpxReader:
                 if cs:
                     out["fill"] = cs[0]
                     out["gradient"] = True
-            if kid(fb, "imgBrush") is not None:
+            ib = kid(fb, "imgBrush")
+            if ib is not None:
                 out["image"] = True
+                img = next((e for e in ib.iter() if isinstance(e.tag, str) and L(e.tag) == "img"), None)
+                if img is not None:
+                    out["image_ref"] = img.get("binaryItemIDRef")
         return out
 
     def _tab_pr(self, el) -> list:
@@ -529,7 +533,7 @@ class HwpxReader:
             elif t == "spacing":
                 sp = to_int(k.get("hangul"), 0)
                 if sp:
-                    r["spacing"] = int(round(height / 5 * sp / 100))
+                    r["spacing"] = int(round(height / 5 * sp / 100 * CHAR_SPACING_SCALE))
             elif t == "offset":
                 off = to_int(k.get("hangul"), 0)
                 if off:
@@ -799,6 +803,8 @@ class HwpxReader:
             if (pbf.get("type") or "BOTH") not in ("BOTH", "ODD"):
                 continue
             bf = self.bfills.get(pbf.get("borderFillIDRef") or "")
+            if bf and bf.get("image_ref") and sec.background is None:
+                sec.background = self.page_picture(bf["image_ref"], sec, pbf)
             if not bf or not any(bf["sides"].values()):
                 continue
             off = kid(pbf, "offset")
@@ -1240,6 +1246,20 @@ class HwpxReader:
         if fmt in PAGE_NUM_FMT and fmt != "DIGIT":
             sec.pg_fmt = PAGE_NUM_FMT[fmt]
 
+    def page_picture(self, ref: str, sec: M.Section, pbf) -> M.Image | None:
+        """A page background picture as a picture behind the text, stretched over the paper."""
+        name = self.bin_items.get(ref) or ""
+        data = self.part(name) if name else None
+        fmt = (IMAGE_EXT.get(name.rsplit(".", 1)[-1].lower()) if "." in name else None) or \
+            (_sniff_image(data) if data else None)
+        if data is None or fmt is None:
+            self.losses.add("page_background")
+            return None
+        img = M.Image(data=data, fmt=fmt, cx=sec.page_w * 635, cy=sec.page_h * 635, rpr={}, floating=True)
+        img.anchor = {"wrap": "none", "behind": True, "h_rel": "page", "v_rel": "page", "h_off": 0, "v_off": 0,
+                      "overlap": True}
+        return img
+
     # ------------------------------------------------------------------ objects
     def read_picture(self, pic, rpr: dict, force_inline: bool = False) -> M.Image | None:
         img_el = next((e for e in pic.iter() if isinstance(e.tag, str) and L(e.tag) == "img"), None)
@@ -1502,9 +1522,15 @@ class HwpxReader:
 
 # ----------------------------------------------------------------------------- helpers
 
-# How a native Hangul line percent goes to Word: "atLeast" (pitch = largest character x percent) or
-# "auto" (percent x 2.4, what Hangul's own .docx export writes). Measurement scripts may switch it.
-NATIVE_LINE_RULE = "atLeast"
+# How a native Hangul line percent goes to Word. "hybrid": an exact pitch (largest character x
+# percent, what Hangul draws) for text lines, at least that pitch where a picture or equation sits in
+# the line (an exact line would cut it). Measured on the public set by reopening in Hangul:
+# hybrid/exact keep the page count far more often than "atLeast" or "auto" (percent x 2.4, what
+# Hangul's own .docx export writes). Measurement scripts may switch it.
+NATIVE_LINE_RULE = "hybrid"
+# Hangul letter spacing (percent of the character size) in Word twips, at the half scale desktop
+# Hangul itself writes and reads back (measured: keeps page counts where the full scale does not).
+CHAR_SPACING_SCALE = 0.5
 
 
 def _max_size(items: list, default: int) -> int:
@@ -1519,14 +1545,33 @@ def _max_size(items: list, default: int) -> int:
     return best or default
 
 
+def _has_tall_inline(items: list) -> bool:
+    for it in items:
+        if isinstance(it, M.Image) and not it.floating:
+            return True
+        if isinstance(it, M.Equation):
+            return True
+        if isinstance(it, M.Hyperlink) and _has_tall_inline(it.items):
+            return True
+    return False
+
+
 def _native_line(para: M.Paragraph) -> None:
-    """Hangul's line pitch (character size x percent, or size + gap) as Word's at-least line."""
+    """Hangul's line pitch (character size x percent, or size + gap) as a Word line height."""
     ppr = para.ppr
     size = _max_size(para.items, para.mark_rpr.get("sz") or 20) * 10  # twips
     if ppr.get("line_pct"):
-        ppr["line"], ppr["line_rule"] = max(20, int(round(size * ppr["line_pct"] / 100))), NATIVE_LINE_RULE
+        pct = ppr["line_pct"]
+        line = max(20, int(round(size * pct / 100)))
     elif ppr.get("line_gap") is not None:
-        ppr["line"], ppr["line_rule"] = max(20, size + ppr["line_gap"]), NATIVE_LINE_RULE
+        pct = 100 + 100 * ppr["line_gap"] / max(size, 1)
+        line = max(20, size + ppr["line_gap"])
+    else:
+        return
+    rule = NATIVE_LINE_RULE
+    if rule == "hybrid":
+        rule = "atLeast" if pct < 100 or _has_tall_inline(para.items) else "exact"
+    ppr["line"], ppr["line_rule"] = line, rule
 
 
 def _has_content(items: list) -> bool:
