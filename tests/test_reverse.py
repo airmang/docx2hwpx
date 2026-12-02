@@ -351,3 +351,29 @@ def test_encrypted_hwpx_is_refused(tmp_path):
             zout.writestr(info, data)
     r = convert(src, tmp_path / "locked.docx")
     assert not r.ok and "암호" in r.error
+
+
+# ---------------------------------------------------------------------------- equations
+@pytest.mark.parametrize("script,tag", [
+    ("{a+b} over {c+d}", "f"), ("sqrt {x+1}", "rad"), ("root 3 of {x}", "rad"), ("sum _{i=1} ^{n} i", "nary"),
+    ("int _0 ^1 f(x)dx", "nary"), ("LEFT ( x RIGHT )", "d"), ("x^2 + y^2 = r^2", "sSup"), ("a_n", "sSub"),
+    ("matrix{a & b # c & d}", "m"), ("cases{x & x>0 # -x & x<0}", "m"), ("bar {AB}", "acc"),
+    ("overline{x}", "bar"), ("lim _{x -> inf} {1 over x}", "func"), ("rm sin x", "func"),
+])
+def test_hangul_equation_becomes_word_math(script, tag):
+    from hwpx.equation import eqedit_to_latex
+
+    from docx2hwpx.omml import latex_to_omml
+
+    m = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+    math = latex_to_omml(eqedit_to_latex(script), {"sz": 20})
+    assert math.tag == m + "oMath" and math.find(f".//{m}{tag}") is not None
+
+
+def test_unknown_latex_is_refused():
+    from docx2hwpx.omml import latex_to_omml
+
+    with pytest.raises(ValueError):
+        latex_to_omml(r"\begin{tikzpicture}x\end{tikzpicture}")
+    with pytest.raises(ValueError):
+        latex_to_omml(r"\undefinedcommand{x}")
