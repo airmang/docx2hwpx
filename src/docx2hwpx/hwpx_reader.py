@@ -174,8 +174,8 @@ def switch_value(el, name: str, base_char: int = 1000):
             hit = next((e for e in default.iter() if isinstance(e.tag, str) and L(e.tag) == name), None)
             if hit is not None:
                 return to_int(hit.get("value")) // 2
-        return None
-    hit = next((e for e in el.iter() if isinstance(e.tag, str) and L(e.tag) == name), None)
+    hit = next((e for e in el.iter() if isinstance(e.tag, str) and L(e.tag) == name
+                and not any(L(a.tag) == "switch" for a in e.iterancestors())), None)
     if hit is None:
         return None
     v = to_int(hit.get("value"))
@@ -439,26 +439,21 @@ class HwpxReader:
         return out
 
     def _tab_pr(self, el) -> list:
-        items = []
-        holder = el
-        sw = kid(el, "switch")
-        use_case = False
-        if sw is not None:
-            case = kid(sw, "case")
-            if case is not None and any((t.get("unit") or "HWPUNIT") == "HWPUNIT" for t in case.iter()
-                                        if isinstance(t.tag, str) and L(t.tag) == "tabItem"):
-                holder, use_case = case, True
-            else:
-                d = kid(sw, "default")
-                holder = d if d is not None else el
-        for t in holder.iter():
-            if not isinstance(t.tag, str) or L(t.tag) != "tabItem":
-                continue
-            pos = to_int(t.get("pos"))
-            if not use_case:
-                pos //= 2
-            items.append((TAB_TYPE.get(t.get("type") or "LEFT", "left"), pos, LEADER.get(t.get("leader") or "NONE")))
-        return items
+        """Tab stops; desktop Hangul writes one hp:switch per stop (real value in the case branch)."""
+        found = []  # (tabItem, real HWPUNIT pos)
+        for c in kids(el):
+            n = L(c.tag)
+            if n == "tabItem":
+                found.append((c, to_int(c.get("pos")) // 2))
+            elif n == "switch":
+                case, default = kid(c, "case"), kid(c, "default")
+                hits = [t for t in kids(case, "tabItem")] if case is not None else []
+                if hits and all((t.get("unit") or "HWPUNIT") == "HWPUNIT" for t in hits):
+                    found.extend((t, to_int(t.get("pos"))) for t in hits)
+                elif default is not None:
+                    found.extend((t, to_int(t.get("pos")) // 2) for t in kids(default, "tabItem"))
+        return [(TAB_TYPE.get(t.get("type") or "LEFT", "left"), pos, LEADER.get(t.get("leader") or "NONE"))
+                for t, pos in found]
 
     # ------------------------------------------------------------------ shapes
     def rpr(self, cid) -> dict:
@@ -731,6 +726,13 @@ class HwpxReader:
                 sec.margins = dict(prev.margins)
             story = _Story()
             ctx = {"sec": sec, "sections": sections, "sec_ctx": sec_ctx, "story": story, "where": "body"}
+            if sec_pr is not None:  # some writers put the header/footer in secPr itself
+                for c in kids(sec_pr):
+                    if L(c.tag) in ("header", "footer"):
+                        self.read_ctrl(c, self.rpr(None), ctx, M.Paragraph(ppr={}, mark_rpr={}), story,
+                                       lambda *_: None, lambda: [], True)
+            memos = sum(1 for e in root.iter() if isinstance(e.tag, str) and L(e.tag) == "memo")
+            self.losses.add("comment", memos)  # section-level memo lists have no anchor in the text
             for el in kids(root):
                 got = self.read_blocks([el], ctx)
                 ctx["sec"].blocks.extend(got)
