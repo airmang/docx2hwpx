@@ -733,9 +733,13 @@ class DocxWriter:
         for g in t.grid:
             w("gridCol", {"w": g}, grid)
         first_para = True
+        rows_xml = []
         for row in t.rows:
             tr = w("tr", None, tbl)
+            rows_xml.append(tr)
             trp = w("trPr", None, tr)
+            if t.split in ("TABLE", "NONE"):  # Hangul breaks this table only between rows (or not at all)
+                w("cantSplit", None, trp)
             if row.height:
                 rule = row.height_rule or "atLeast"
                 word_h = 20 if row.text_filled and rule == "atLeast" else _word_row_height(row, cm)
@@ -796,6 +800,16 @@ class DocxWriter:
                                 ppr.insert(0, w("pageBreakBefore"))
                 first_para = False
                 _fix_tables(tc)
+        if t.split == "NONE":  # Word keeps a table together through keep-with-next on its rows
+            for tr in rows_xml[:-1]:
+                for tc in tr.findall(W + "tc"):
+                    for p in tc.findall(W + "p"):
+                        ppr = p.find(W + "pPr")
+                        if ppr is None:
+                            ppr = w("pPr")
+                            p.insert(0, ppr)
+                        if ppr.find(W + "keepNext") is None:
+                            ppr.insert(0, w("keepNext"))
 
     def empty_cell_paragraph(self, tc):
         p = w("p", None, tc)

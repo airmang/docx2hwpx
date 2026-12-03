@@ -1716,6 +1716,8 @@ class HwpxReader:
         tmar = {s: tw(in_m.get(s)) for s in ("left", "right", "top", "bottom")} if in_m is not None else \
             {"left": 102, "right": 102, "top": 28, "bottom": 28}
         table = M.Table(grid=[max(1, tw(w)) for w in widths], rows=[], cell_margins=tmar)
+        if TABLE_SPLIT_RULES:
+            table.split = (tbl.get("pageBreak") or "CELL").upper()
         table.width = (sum(table.grid), "dxa")
         occupied = {}
         start_at = {}
@@ -1822,6 +1824,9 @@ INLINE_TABLE_BOX = True
 # Off: Word then numbers the pages as Hangul does, but desktop Hangul's DOCX import turns the extra
 # section break into a blank page (public set: Hangul reopen 70 -> 69 of 78, Word page counts unchanged).
 PAGE_RESTART_SPLIT = False
+# Off: Hangul's own page-break rule for a table (rows only / whole table) as Word's cantSplit + keep-with-next
+# changed no Word page start and Hangul's DOCX import read it back worse (reopen page starts 63.2% -> 57.3%).
+TABLE_SPLIT_RULES = False
 CELL_LAST_LINE = True
 TALL_ROW = 3000
 

@@ -158,6 +158,7 @@ class Table:
     page_break: bool = False  # Hangul -> Word: the table starts a new page
     column_break: bool = False
     float: dict | None = None  # Hangul -> Word: w:tblpPr attributes of a table placed outside the text flow
+    split: str = "CELL"  # Hangul -> Word: how the table may break across pages (CELL, TABLE: rows only, NONE)
 
 
 @dataclass
