@@ -10,9 +10,9 @@ LossKind = Literal["dropped", "changed"]
 
 @dataclass(frozen=True)
 class Loss:
-    """Something the Hangul copy does not carry as Word had it.
+    """Something the converted copy does not carry as the source had it (Word -> Hangul or Hangul -> Word).
 
-    feature: short stable id ("textbox", "equation", "comment", "floating_picture", ...)
+    feature: short stable id ("textbox", "equation", "comment", "floating_picture", "master_page", ...)
     kind: "dropped" (gone) or "changed" (there, but different)
     count: how many places
     label: Korean text for the person ("글상자 3개가 빠졌습니다")
@@ -36,7 +36,7 @@ class ConversionResult:
 
 
 class ConversionError(Exception):
-    """A .docx that cannot be converted at all (not a Word file, encrypted, broken zip)."""
+    """A file that cannot be converted at all (not a Word/Hangul file, encrypted, broken)."""
 
 
 ProgressCallback = Callable[[float, str], None]  # (0.0-1.0, Korean status text)
@@ -44,9 +44,12 @@ ProgressCallback = Callable[[float, str], None]  # (0.0-1.0, Korean status text)
 
 def convert(source: Path | str, output: Path | str, *, overwrite: bool = False,
             progress: ProgressCallback | None = None) -> ConversionResult:
-    """Convert one .docx to .hwpx. Never raises for a bad input file: returns ok=False with error.
+    """Convert one file. Never raises for a bad input file: returns ok=False with a Korean one-line error.
 
-    Refuses to overwrite an existing output unless overwrite=True (never overwrite the source).
+    The direction comes from the source suffix: .docx -> .hwpx, .hwpx/.hwp -> .docx. The output suffix
+    must match the direction (an .hwp/.hwpx output is always refused for a Hangul source: Hangul files
+    are only read). Refuses to overwrite an existing output unless overwrite=True, and never writes over
+    the source.
     """
     from .core import convert_file  # the core lives in core.py; imported lazily so the GUI starts fast
 

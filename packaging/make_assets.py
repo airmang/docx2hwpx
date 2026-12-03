@@ -50,11 +50,11 @@ def make_version(path: Path) -> None:
   kids=[
     StringFileInfo([StringTable('041204b0', [
       StringStruct('CompanyName', ''),
-      StringStruct('FileDescription', '워드 → 한글 변환기'),
+      StringStruct('FileDescription', '워드↔한글 변환기'),
       StringStruct('FileVersion', '{__version__}'),
       StringStruct('InternalName', 'docx2hwpx'),
       StringStruct('OriginalFilename', '워드한글변환기.exe'),
-      StringStruct('ProductName', '워드 → 한글 변환기'),
+      StringStruct('ProductName', '워드↔한글 변환기'),
       StringStruct('ProductVersion', '{__version__}')])]),
     VarFileInfo([VarStruct('Translation', [0x0412, 1200])])
   ]

@@ -1,8 +1,13 @@
-"""Intermediate model between the .docx reader and the .hwpx writer.
+"""Intermediate model shared by both directions.
 
-Lengths are kept in Word units (twips = 1/20 pt, EMU for drawings) so the reader stays a plain
-reading of the file; the writer converts to HWPUNIT (1/100 pt = twips * 5).
+Word -> Hangul: docx_reader fills it, writer.py writes .hwpx.
+Hangul -> Word: hwpx_reader fills it, docx_writer.py writes .docx.
+
+Lengths are kept in Word units (twips = 1/20 pt, EMU for drawings); the .hwpx writer converts to
+HWPUNIT (1/100 pt = twips * 5) and the .hwpx reader converts from it (twips = HWPUNIT / 5).
 Run and paragraph properties are already resolved (docDefaults -> styles -> direct formatting).
+The `ppr`/`rpr` dicts are direction-specific: each reader fills the keys its writer reads
+(hwpx_reader documents the Word-ready keys it uses).
 """
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ class Text:
 
 @dataclass
 class Field:
-    kind: str  # "PAGE" | "NUMPAGES"
+    kind: str  # "PAGE" | "NUMPAGES" | "NOTEREF" (the number mark inside a footnote/endnote)
     rpr: dict
     fmt: str = "DIGIT"
 
@@ -47,7 +52,29 @@ class Image:
     anchor: dict | None = None  # floating placement read from wp:anchor (EMU offsets)
 
 
-Inline = Union[Text, Field, NoteRef, Hyperlink, Image]
+@dataclass
+class Bookmark:
+    name: str
+
+
+@dataclass
+class Comment:
+    """A memo anchored on a text range: a start mark and an end mark share cid."""
+    cid: int
+    start: bool
+    blocks: list = field(default_factory=list)
+    author: str = ""
+    date: str | None = None
+
+
+@dataclass
+class Equation:
+    latex: str | None  # None: the equation script could not be read
+    script: str
+    rpr: dict
+
+
+Inline = Union[Text, Field, NoteRef, Hyperlink, Image, Bookmark, Equation, Comment]
 
 
 @dataclass
@@ -75,6 +102,7 @@ class Cell:
     fill: str | None = None
     valign: str | None = None  # top|center|bottom
     margins: dict = field(default_factory=dict)  # side -> twips
+    text_dir: str | None = None  # "tbRl" for vertical text
 
 
 @dataclass
@@ -93,6 +121,8 @@ class Table:
     jc: str | None = None
     indent: int = 0
     cell_margins: dict = field(default_factory=dict)  # side -> twips
+    page_break: bool = False  # Hangul -> Word: the table starts a new page
+    column_break: bool = False
 
 
 @dataclass
@@ -115,9 +145,15 @@ class Section:
     col_widths: list | None = None  # [(w, space)] when not equal
     start_type: str = "nextPage"
     title_pg: bool = False
+    hide_first: tuple = ()  # Hangul -> Word: what the first page hides ("header", "footer", "pagenum")
     pg_start: int | None = None
     pg_fmt: str | None = None
     line_pitch: int | None = None  # docGrid of type lines: every line snaps to this pitch (twips)
+    gutter_top: bool = False
+    page_borders: dict | None = None  # side -> (val, sz, color, space); "offset_from": page|text
+    footnote_pr: dict | None = None  # {"fmt", "restart", "start", "pos"}
+    background: "Image | None" = None  # Hangul -> Word: a page background picture (drawn behind the text)
+    endnote_pr: dict | None = None
     headers: HeaderFooterSet = field(default_factory=HeaderFooterSet)
     footers: HeaderFooterSet = field(default_factory=HeaderFooterSet)
     blocks: list = field(default_factory=list)
@@ -129,3 +165,7 @@ class Document:
     even_odd_headers: bool = False
     numbering: dict = field(default_factory=dict)  # numId -> {ilvl: level dict}
     default_para: "Paragraph | None" = None  # an empty Normal paragraph (anchor for a table with no text after)
+    default_rpr: dict = field(default_factory=dict)  # Hangul -> Word: the base character shape (Normal)
+    default_ppr: dict = field(default_factory=dict)  # Hangul -> Word: the base paragraph shape (Normal)
+    default_tab: int = 800  # twips
+    title: str = ""

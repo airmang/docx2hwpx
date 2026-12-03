@@ -7,8 +7,8 @@ import pytest
 
 from docx2hwpx import __main__ as cli
 from docx2hwpx.api import ConversionResult, Loss
-from docx2hwpx.gui import (ST_FAIL, ST_OK, ST_PART, detail_text, expand_inputs, is_word_file,
-                           status_for, unique_output_path)
+from docx2hwpx.gui import (ST_FAIL, ST_OK, ST_PART, detail_text, direction_label, expand_inputs, is_hangul_file,
+                           is_word_file, status_for, target_suffix, unique_output_path)
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -32,6 +32,25 @@ def test_unique_output_path_other_folder_and_reserved(tmp_path):
     assert first == out / "x.hwpx"
     second = unique_output_path(b, out, reserved=[first])
     assert second == out / "x (1).hwpx"
+
+
+def test_unique_output_path_for_hangul_source_is_docx(tmp_path):
+    for name in ("공문.hwpx", "공문.hwp"):
+        src = tmp_path / name
+        src.write_bytes(b"x")
+        assert unique_output_path(src) == tmp_path / "공문.docx"
+    (tmp_path / "공문.docx").write_bytes(b"x")
+    assert unique_output_path(tmp_path / "공문.hwp") == tmp_path / "공문 (1).docx"
+    assert target_suffix(Path("a.docx")) == ".hwpx" and target_suffix(Path("a.HWP")) == ".docx"
+    assert direction_label(Path("a.docx")) == "워드→한글" and direction_label(Path("a.hwpx")) == "한글→워드"
+
+
+def test_expand_inputs_takes_hangul_files(tmp_path):
+    for name in ("a.hwpx", "b.HWP", "c.docx", "~$c.docx", "d.hwt", "e.txt"):
+        (tmp_path / name).write_bytes(b"x")
+    got = sorted(p.name for p in expand_inputs([tmp_path]))
+    assert got == ["a.hwpx", "b.HWP", "c.docx"]
+    assert is_hangul_file(tmp_path / "a.hwpx") and not is_hangul_file(tmp_path / "c.docx")
 
 
 def test_expand_inputs_skips_lock_files_and_others(tmp_path):
@@ -62,7 +81,7 @@ def test_status_and_detail():
 
 def test_cli_version(capsys):
     assert cli.main(["--version"]) == 0
-    assert "0.1.0" in capsys.readouterr().out
+    assert "0.2.0" in capsys.readouterr().out
 
 
 def test_cli_converts_with_unique_name_and_reports_losses(tmp_path, monkeypatch, capsys):
@@ -105,6 +124,31 @@ def test_cli_errors(tmp_path, capsys):
     assert cli.main([str(a), str(b), "-o", "z.hwpx"]) == 2
 
 
+def test_cli_hangul_source_goes_to_docx(tmp_path, monkeypatch, capsys):
+    src = tmp_path / "공문.hwp"
+    src.write_bytes(b"x")
+    calls = []
+
+    def fake(source, output, *, overwrite=False, progress=None):
+        calls.append((Path(source), Path(output), overwrite))
+        return ConversionResult(Path(source), Path(output), ok=True)
+
+    monkeypatch.setattr(cli, "convert", fake)
+    assert cli.main([str(src)]) == 0
+    assert calls[-1][1] == tmp_path / "공문.docx"
+    assert cli.main([str(src), "--overwrite"]) == 0
+    assert calls[-1][1] == tmp_path / "공문.docx" and calls[-1][2] is True
+
+
+def test_cli_converts_a_real_hangul_file(tmp_path, capsys):
+    src = tmp_path / "s5.hwpx"
+    src.write_bytes((FIX / "hwpx" / "s5_mixed.hwpx").read_bytes())
+    assert cli.main([str(src)]) == 0
+    assert (tmp_path / "s5.docx").read_bytes()[:2] == b"PK"
+    assert cli.main([str(src), "-o", str(tmp_path / "s5.hwpx"), "--overwrite"]) == 1  # never writes Hangul files
+    assert src.read_bytes() == (FIX / "hwpx" / "s5_mixed.hwpx").read_bytes()
+
+
 def _display_root():
     import tkinter as tk
     try:
@@ -125,9 +169,11 @@ def test_window_builds_adds_files_and_closes(tmp_path):
     try:
         app = App(root)
         root.update()
-        assert root.title() == "워드 → 한글 변환기"
+        assert root.title() == "워드↔한글 변환기"
         n = app.add_paths([str(FIX)])
-        assert n == len(list(FIX.glob("*.docx")))
+        assert n == len([p for p in FIX.rglob("*") if p.suffix.lower() in (".docx", ".hwpx", ".hwp")])
+        dirs = {app.tree.item(i, "values")[1] for i in app.order}
+        assert dirs == {"워드→한글", "한글→워드"}
         assert app.add_paths([str(FIX)]) == 0  # 같은 파일은 다시 넣지 않음
         assert {i.status for i in app.items.values()} == {"대기"}
         first = app.order[0]
@@ -153,13 +199,14 @@ def test_window_converts_in_worker_thread(tmp_path, monkeypatch):
     root.withdraw()
     try:
         app = gui.App(root)
-        app.add_paths([str(FIX / "s1_text.docx"), str(FIX / "s2_list.docx")])
+        app.add_paths([str(FIX / "s1_text.docx"), str(FIX / "s2_list.docx"), str(FIX / "hwp" / "s3_table.hwp")])
         app.start()
         for _ in range(200):
             root.update()
             if not app.running:
                 break
             root.after(20)
-        assert [i.status for i in app.items.values()] == ["완료", "완료"]
+        assert [i.status for i in app.items.values()] == ["완료", "완료", "완료"]
+        assert [i.output.suffix for i in app.items.values()] == [".hwpx", ".hwpx", ".docx"]
     finally:
         root.destroy()
