@@ -1819,7 +1819,9 @@ CHAR_SPACING_SCALE = 0.5
 FILLED_SLACK = 600
 ROW_TALLEST = True
 INLINE_TABLE_BOX = True
-PAGE_RESTART_SPLIT = True
+# Off: Word then numbers the pages as Hangul does, but desktop Hangul's DOCX import turns the extra
+# section break into a blank page (public set: Hangul reopen 70 -> 69 of 78, Word page counts unchanged).
+PAGE_RESTART_SPLIT = False
 CELL_LAST_LINE = True
 TALL_ROW = 3000
 

@@ -245,7 +245,10 @@ def test_small_table_in_a_line_of_text_becomes_an_inline_box(tmp_path):
     assert "width:40.00pt" in box.get("style") and "상자글" in "".join(t.text or "" for t in box.iter(W + "t"))
 
 
-def test_page_number_restart_on_a_later_page_starts_a_word_section(tmp_path):
+def test_page_number_restart_on_a_later_page_starts_a_word_section(tmp_path, monkeypatch):
+    import docx2hwpx.hwpx_reader as hr
+
+    monkeypatch.setattr(hr, "PAGE_RESTART_SPLIT", True)  # off by default (Hangul reopen), measured on
     dst = tmp_path / "newnum.hwpx"
     seg = '<hp:linesegarray><hp:lineseg textpos="0" vertpos="{}" vertsize="1000" textheight="1000" baseline="850" ' \
           'spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray>'
