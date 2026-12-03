@@ -1,4 +1,4 @@
-﻿"""Read a Hangul document (.hwpx, or .hwp converted in memory) into the intermediate model.
+"""Read a Hangul document (.hwpx, or .hwp converted in memory) into the intermediate model.
 
 The .hwpx package is read as plain OWPML XML (Contents/header.xml + Contents/sectionN.xml). An .hwp
 file is opened with python-hwpx (`HwpxDocument.open`), which converts it to the same package in
@@ -879,6 +879,23 @@ class HwpxReader:
         style = self.styles.get(p_el.get("styleIDRef") or "")
         style_id = (style.get("engName") or style.get("name")) if style else None
         body = ctx["where"] == "body"
+        if body:  # which page of the section Hangul laid this paragraph on (its line positions restart per page)
+            sc = ctx["sec_ctx"]
+            lsa = kid(p_el, "linesegarray")
+            segs = kids(lsa, "lineseg") if lsa is not None else []
+            if segs:
+                first = to_int(segs[0].get("vertpos"))
+                if "last_vpos" in sc and (first < sc["last_vpos"] or p_el.get("pageBreak") == "1"):
+                    sc["page"] = sc.get("page", 0) + 1
+                pos = sc["last_vpos"] = first
+                for s in segs[1:]:
+                    v = to_int(s.get("vertpos"))
+                    if v < pos:
+                        sc["page"] = sc.get("page", 0) + 1
+                    pos = v
+                sc["last_vpos"] = pos
+            elif p_el.get("pageBreak") == "1" and "last_vpos" in sc:
+                sc["page"] = sc.get("page", 0) + 1
 
         def new_para(first: bool) -> M.Paragraph:
             pp = dict(ppr)
@@ -932,7 +949,10 @@ class HwpxReader:
             if not inline:
                 pre_tables.extend(before + [tb] + after)
                 return
-            if _has_content(cur.items):
+            if cur.items and _only_floating(cur.items):
+                _anchor_line(cur)
+                pieces.append(cur)
+            elif _has_content(cur.items):
                 pieces.append(cur)
             if ppr.get("jc") in ("center", "right") and not tb.jc:
                 tb.jc = ppr["jc"]
@@ -973,7 +993,11 @@ class HwpxReader:
                     return
                 pos = kid(ch, "pos")
                 inline = pos is None or pos.get("treatAsChar") == "1"
-                if not inline:
+                if not inline and FLOATING_TABLES and ctx["where"] in ("body", "cell", "header") and (
+                        (ch.get("textWrap") or "TOP_AND_BOTTOM") != "TOP_AND_BOTTOM"
+                        or (pos.get("vertRelTo") or "PARA") != "PARA"):
+                    tb.float = _table_float(ch, pos)  # Word's floating table (w:tblpPr), as Hangul's own export
+                elif not inline:
                     if (ch.get("textWrap") or "TOP_AND_BOTTOM") != "TOP_AND_BOTTOM":
                         self.losses.add("floating_table")
                     tb.jc = _obj_align(pos) or tb.jc
@@ -998,7 +1022,11 @@ class HwpxReader:
             elif t == "video":
                 self.losses.add("video")
             elif t in FORMS:
-                self.read_form(ch, rpr, add_text)
+                box = self.form_box(ch, ctx) if t in ("checkBtn", "radioBtn") and DRAW_SHAPES else None
+                if box is not None:
+                    sink.append(box)
+                else:
+                    self.read_form(ch, rpr, add_text)
             elif t == "compose":
                 add_text(ch.get("composeText") or "", rpr)
                 self.losses.add("compose")
@@ -1031,7 +1059,10 @@ class HwpxReader:
                         on_ctrl(c, rpr)
                 else:
                     on_object(ch, rpr)
-        if _has_content(cur.items) or not pieces or cur.after:
+        if pieces and not cur.after and cur.items and _only_floating(cur.items):
+            _anchor_line(cur)  # drawings anchored in a line that holds only a table: a 1 pt line above it
+            pieces.insert(0, cur)
+        elif _has_content(cur.items) or not pieces or cur.after:
             pieces.append(cur)
         result = pre_tables + pieces
         # the run that draws list numbers and empty lines: the paragraph's first text run
@@ -1134,7 +1165,7 @@ class HwpxReader:
         if t == "colPr":
             return  # handled by the caller (it may start a new section)
         if t in ("header", "footer"):
-            if ctx["where"] != "body":
+            if ctx["where"] not in ("body", "cell", "textbox"):  # Hangul applies one from a table cell too
                 return
             blocks = self.sub_blocks(c, ctx, "header")
             which = c.get("applyPageType") or "BOTH"
@@ -1170,14 +1201,15 @@ class HwpxReader:
             if (c.get("numType") or "") == "PAGE" and ctx["where"] == "body":
                 sec.pg_start = max(1, to_int(c.get("num"), 1))
         elif t == "pageNum":
-            if ctx["where"] == "body":
+            if ctx["where"] in ("body", "cell", "textbox"):
                 self.page_number(sec, c)
         elif t == "pageHiding":
-            if ctx["where"] == "body":
+            if ctx["where"] in ("body", "cell", "textbox"):
                 hides = {what for attr, what in (("hideHeader", "header"), ("hideFooter", "footer"),
                                                  ("hidePageNum", "pagenum")) if c.get(attr) == "1"}
                 if hides:
-                    if first_in_section:
+                    # on the section's first page by Hangul's own line positions: Word's first-page settings
+                    if first_in_section or ctx["sec_ctx"].get("page", 0) == 0:
                         ctx["sec_ctx"].setdefault("hide_first", set()).update(hides)
                     else:
                         self.losses.add("page_hiding")
@@ -1375,6 +1407,13 @@ class HwpxReader:
                     walk(c, depth + 1)
 
         walk(el)
+        if t != "textart" and DRAW_SHAPES:
+            shape = self.drawing(el, ctx)
+            if shape is not None:
+                sink.append(shape)
+                before, after = self.caption_blocks(el, ctx)
+                para.after.extend(before + after)
+                return
         if t == "textart":
             txt = el.get("text") or ""
             if txt:
@@ -1402,6 +1441,120 @@ class HwpxReader:
         if not kept:
             self.losses.add("shape")
 
+    def drawing(self, el, ctx: dict) -> "M.Shape | None":
+        """A Hangul drawing object as a Word (VML) shape; None when it stays an approximation."""
+        if ctx.get("in_textbox") or ctx["where"] not in ("body", "cell", "header"):
+            return None  # Word has no text box inside a text box, note or memo
+        t = L(el.tag)
+        pos = kid(el, "pos")
+        if t == "container":
+            kids_ = []
+            for leaf in _leaves(el):
+                shp = self.shape_leaf(leaf, ctx)
+                if shp is None:
+                    self.losses.add("shape")
+                    continue
+                kids_.append(shp)
+            if not kids_:
+                return None
+            w, h = _drawn_size(el)
+            group = M.Shape(kind="group", w=w, h=h, children=kids_)
+            self.place(group, el, pos)
+            return group
+        shp = self.shape_leaf(el, ctx, top=True)
+        if shp is None:
+            return None
+        self.place(shp, el, pos)
+        return shp
+
+    def place(self, shp: "M.Shape", el, pos) -> None:
+        if pos is None or pos.get("treatAsChar") == "1":
+            shp.floating = False
+            return
+        a = _anchor(el, pos)
+        shp.floating = True
+        shp.h_rel = {"page": "page", "margin": "margin"}.get(a["h_rel"], "text")
+        shp.v_rel = {"page": "page", "margin": "margin", "line": "line"}.get(a["v_rel"], "text")
+        shp.x = (a.get("h_off") or 0) / 12700
+        shp.y = (a.get("v_off") or 0) / 12700
+        shp.h_align, shp.v_align = a.get("h_align"), a.get("v_align")
+        shp.wrap = a["wrap"] if a["wrap"] in ("square", "topAndBottom") else "none"
+        shp.behind = a["behind"]
+        shp.z = to_int(el.get("zOrder"))
+        d = a.get("dist") or {}
+        shp.dist = tuple((d.get(s) or 0) / 12700 for s in ("left", "top", "right", "bottom"))
+
+    def shape_leaf(self, el, ctx: dict, top: bool = False) -> "M.Shape | None":
+        t = L(el.tag)
+        if top:
+            sz = kid(el, "sz")
+            w, h = (to_int(sz.get("width")) / 100, to_int(sz.get("height")) / 100) if sz is not None else _drawn_size(el)
+            if w <= 0 or h <= 0:
+                w, h = _drawn_size(el)
+            box = (0.0, 0.0, w, h)
+            mat = _chain(el)
+            ox, oy = _apply(mat, 0, 0)
+            org = kid(el, "orgSz")
+            ow, oh = (to_int(org.get("width")), to_int(org.get("height"))) if org is not None else (0, 0)
+            fx = w * 100 / ow if ow else 1.0
+            fy = h * 100 / oh if oh else 1.0
+
+            def pt(x, y):  # local -> pt inside the shape box
+                return x * fx / 100, y * fy / 100
+        else:
+            mat = _chain(el)
+            org = kid(el, "orgSz")
+            ow, oh = (to_int(org.get("width")), to_int(org.get("height"))) if org is not None else (0, 0)
+            xs, ys = zip(*(_apply(mat, x, y) for x, y in ((0, 0), (ow, 0), (0, oh), (ow, oh))))
+            box = (min(xs) / 100, min(ys) / 100, (max(xs) - min(xs)) / 100, (max(ys) - min(ys)) / 100)
+
+            def pt(x, y):
+                px, py = _apply(mat, x, y)
+                return px / 100 - box[0], py / 100 - box[1]
+        shp = M.Shape(kind="rect", w=max(0.75, box[2]), h=max(0.75, box[3]), x=box[0], y=box[1])
+        if t == "pic":
+            img = self.read_picture(el, {}, force_inline=True)
+            if img is None:
+                return None
+            img.cx, img.cy = int(shp.w * 12700), int(shp.h * 12700)
+            shp.image = img
+            return shp
+        if t not in ("rect", "ellipse", "polygon", "line", "connectLine"):
+            return None
+        shp.stroke = _stroke(kid(el, "lineShape"))
+        shp.fill = _fill(kid(el, "fillBrush"))
+        if t == "rect":
+            ratio = to_int(el.get("ratio"))
+            if ratio:
+                shp.kind, shp.radius = "roundrect", min(0.5, ratio / 100)
+        elif t == "ellipse":
+            shp.kind = "oval"
+        elif t == "polygon":
+            shp.kind = "polyline"
+            shp.points = [pt(to_int(p.get("x")), to_int(p.get("y"))) for p in kids(el, "pt")]
+            if len(shp.points) < 2:
+                return None
+            shp.points.append(shp.points[0])
+        else:  # line, connectLine
+            s, e = kid(el, "startPt"), kid(el, "endPt")
+            if s is None or e is None:
+                return None
+            shp.kind = "line"
+            shp.points = [pt(to_int(s.get("x")), to_int(s.get("y"))), pt(to_int(e.get("x")), to_int(e.get("y")))]
+            shp.fill = None
+        dt = kid(el, "drawText")
+        if dt is not None:
+            blocks = self.sub_blocks(dt, dict(ctx, in_textbox=True), "textbox")
+            if _blocks_have_content(blocks):
+                shp.blocks = blocks
+                tm = kid(dt, "textMargin")
+                if tm is not None:
+                    shp.inset = tuple(to_int(tm.get(s)) / 100 for s in ("left", "top", "right", "bottom"))
+                sub = kid(dt, "subList")
+                va = (sub.get("vertAlign") if sub is not None else None) or "TOP"
+                shp.v_anchor = {"CENTER": "middle", "BOTTOM": "bottom"}.get(va, "top")
+        return shp
+
     def read_switch_object(self, sw, rpr, ctx, para, sink) -> None:
         holder = kid(sw, "default")
         case = kid(sw, "case")
@@ -1419,6 +1572,31 @@ class HwpxReader:
                 self.read_shape(c, rpr, ctx, para, sink)
             elif n in ("ole", "chart"):
                 self.losses.add("chart" if n == "chart" else "ole_dropped")
+
+    def form_box(self, el, ctx: dict) -> "M.Shape | None":
+        """A check box / radio button as Hangul draws it: its mark and caption in a box of the control's
+        own size (an inline text box), so the line around it keeps Hangul's width."""
+        if ctx.get("in_textbox") or ctx["where"] not in ("body", "cell", "header"):
+            return None
+        sz, pos = kid(el, "sz"), kid(el, "pos")
+        if sz is None or (pos is not None and pos.get("treatAsChar") != "1"):
+            return None
+        w, h = to_int(sz.get("width")) / 100, to_int(sz.get("height")) / 100
+        if w <= 0 or h <= 0:
+            return None
+        fc = kid(el, "formCharPr")
+        frpr = self.rpr(fc.get("charPrIDRef") if fc is not None else None)
+        t = L(el.tag)
+        on = (el.get("value") or "").upper() in ("CHECKED", "1", "TRUE")
+        mark = ("☑" if on else "☐") if t == "checkBtn" else ("◉" if on else "○")
+        caption = el.get("caption") or ""
+        size = (frpr.get("sz") or 20) * 10
+        para = M.Paragraph(ppr={"before": 0, "after": 0, "line": max(20, min(int(h * 20), int(size * 1.2))),
+                                "line_rule": "exact", "jc": "left"},
+                           mark_rpr=frpr, items=[M.Text(mark + (" " + caption if caption else ""), frpr)])
+        self.losses.add("form_control")
+        return M.Shape(kind="rect", w=w, h=h, floating=False, blocks=[para], inset=(0.0, 0.0, 0.0, 0.0),
+                       v_anchor="middle")
 
     def read_form(self, el, rpr: dict, add_text) -> None:
         t = L(el.tag)
@@ -1499,8 +1677,9 @@ class HwpxReader:
         for r in range(n_rows):
             row = M.Row(cells=[])
             hs = heights.get(r)
-            if hs and not (filled.get(r) and tw(min(hs)) >= TALL_ROW):
-                row.height, row.height_rule = tw(min(hs)), "atLeast"
+            if hs:  # Hangul draws a row as tall as its tallest cell
+                row.height, row.height_rule = tw(max(hs)), "atLeast"
+                row.text_filled = bool(filled.get(r)) and row.height >= TALL_ROW
             row.header = r in header_rows and r == len([x for x in header_rows if x < r])
             c = 0
             while c < n_cols:
@@ -1574,6 +1753,7 @@ CHAR_SPACING_SCALE = 0.5
 # least TALL_ROW twips tall is written without a row height: Word will not start an "at least" row on a
 # page that cannot hold all of it, so a long text cell jumped to the next page (measured in Word).
 FILLED_SLACK = 600
+CELL_LAST_LINE = True
 TALL_ROW = 3000
 
 
@@ -1591,7 +1771,7 @@ def _max_size(items: list, default: int) -> int:
 
 def _has_tall_inline(items: list) -> bool:
     for it in items:
-        if isinstance(it, M.Image) and not it.floating:
+        if isinstance(it, (M.Image, M.Shape)) and not it.floating:
             return True
         if isinstance(it, M.Equation):
             return True
@@ -1616,6 +1796,111 @@ def _native_line(para: M.Paragraph) -> None:
     if rule == "hybrid":
         rule = "atLeast" if pct < 100 or _has_tall_inline(para.items) else "exact"
     ppr["line"], ppr["line_rule"] = line, rule
+
+
+DRAW_SHAPES = True
+FLOATING_TABLES = True
+
+
+def _signed(v) -> int:
+    n = to_int(v)
+    return n - (1 << 32) if n >= 1 << 31 else n
+
+
+def _table_float(tbl, pos) -> dict:
+    """Hangul's placement of a table that is not in the text flow, as w:tblpPr attributes (twips)."""
+    anchor = {"PAPER": "page", "PAGE": "margin"}
+    d = {"vertAnchor": anchor.get(pos.get("vertRelTo") or "", "text"),
+         "horzAnchor": anchor.get(pos.get("horzRelTo") or "", "text")}
+    ha, va = pos.get("horzAlign") or "LEFT", pos.get("vertAlign") or "TOP"
+    if ha == "LEFT":
+        d["tblpX"] = _signed(pos.get("horzOffset")) // 5
+    else:
+        d["tblpXSpec"] = {"CENTER": "center", "RIGHT": "right", "INSIDE": "inside", "OUTSIDE": "outside"}.get(ha, "left")
+    if va == "TOP" or d["vertAnchor"] == "text":
+        d["tblpY"] = _signed(pos.get("vertOffset")) // 5
+    else:
+        d["tblpYSpec"] = {"CENTER": "center", "BOTTOM": "bottom"}.get(va, "top")
+    om = kid(tbl, "outMargin")
+    for side, key in (("left", "leftFromText"), ("right", "rightFromText"), ("top", "topFromText"),
+                      ("bottom", "bottomFromText")):
+        d[key] = max(0, to_int(om.get(side)) // 5) if om is not None else 0
+    return d
+_LEAF_KINDS = {"rect", "ellipse", "polygon", "line", "connectLine", "pic", "arc", "curve", "textart", "ole"}
+
+
+def _leaves(container):
+    """Drawing objects inside a (nested) Hangul drawing group, in order."""
+    for c in kids(container):
+        n = L(c.tag)
+        if n == "container":
+            yield from _leaves(c)
+        elif n in _LEAF_KINDS:
+            yield c
+
+
+def _matrices(el) -> list:
+    ri = kid(el, "renderingInfo")
+    out = []
+    for m in kids(ri) if ri is not None else []:
+        if L(m.tag) == "rotMatrix":
+            continue  # rotation is not carried over
+        try:
+            out.append(tuple(float(m.get(k) or 0) for k in ("e1", "e2", "e3", "e4", "e5", "e6")))
+        except ValueError:
+            pass
+    return out
+
+
+def _chain(el):
+    """Hangul's drawing chain: translation, then the group scales (own first): point -> drawn place."""
+    return _matrices(el)
+
+
+def _apply(mats, x: float, y: float) -> tuple[float, float]:
+    for e1, e2, e3, e4, e5, e6 in reversed(mats):
+        x, y = e1 * x + e2 * y + e3, e4 * x + e5 * y + e6
+    return x, y
+
+
+def _drawn_size(el) -> tuple[float, float]:
+    """Drawn size in pt: curSz, or the original size times the scale chain."""
+    cur = kid(el, "curSz")
+    if cur is not None and to_int(cur.get("width")) > 0 and to_int(cur.get("height")) > 0:
+        return to_int(cur.get("width")) / 100, to_int(cur.get("height")) / 100
+    org = kid(el, "orgSz")
+    w = to_int(org.get("width")) if org is not None else 0
+    h = to_int(org.get("height")) if org is not None else 0
+    sx = sy = 1.0
+    for m in _matrices(el)[1:]:
+        sx, sy = sx * m[0], sy * m[4]
+    return abs(w * sx) / 100, abs(h * sy) / 100
+
+
+_DASH = {"DASH": "dash", "DOT": "dot", "DASH_DOT": "dashDot", "DASH_DOT_DOT": "longDashDotDot",
+         "LONG_DASH": "longDash", "CIRCLE": "dot"}
+
+
+def _stroke(ls) -> tuple | None:
+    if ls is None or (ls.get("style") or "SOLID") == "NONE" or to_int(ls.get("width")) <= 0:
+        return None
+    return (color(ls.get("color")) or "000000", max(0.25, to_int(ls.get("width")) / 100),
+            _DASH.get(ls.get("style") or "SOLID"))
+
+
+def _fill(fb) -> str | None:
+    if fb is None:
+        return None
+    wb = kid(fb, "winBrush")
+    if wb is not None and color(wb.get("faceColor")) and to_int(wb.get("alpha"), 0) < 255:
+        return color(wb.get("faceColor"))
+    gr = kid(fb, "gradation")
+    if gr is not None:
+        cs = [color(c.get("value")) for c in kids(gr, "color")]
+        cs = [c for c in cs if c]
+        if cs:
+            return cs[-1]
+    return None
 
 
 def _cell_text_height(tc, tmar: dict) -> int | None:
@@ -1647,6 +1932,8 @@ def _cell_text_height(tc, tmar: dict) -> int | None:
 def _cell_last_line(blocks: list) -> None:
     """Hangul sizes a cell to its last line's text height: the line gap of that last line is not part of
     the cell. A Word exact line holds its whole pitch, so a one-line last paragraph gets the text height."""
+    if not CELL_LAST_LINE:
+        return
     last = blocks[-1] if blocks else None
     while isinstance(last, M.Paragraph) and last.after:
         last = last.after[-1]
@@ -1657,7 +1944,31 @@ def _cell_last_line(blocks: list) -> None:
         return
     if ppr.get("line_pct") is None and ppr.get("line_gap") is None:
         return  # a fixed Hangul line: Hangul keeps it whole
-    ppr["line"] = max(20, min(int(ppr["line"]), int(ppr["_hlast"])))
+    line = max(20, min(int(ppr["line"]), int(ppr["_hlast"])))
+    if line != ppr["line"]:
+        ppr["_line_fallback"] = ppr["line"]  # Hangul's DOCX import keeps the whole pitch: give it that
+        ppr["line"] = line
+
+
+def _anchor_line(para: M.Paragraph) -> None:
+    para.ppr = dict(para.ppr, before=0, after=0, line=20, line_rule="exact")
+    para.ppr.pop("line_pct", None)
+    para.ppr.pop("line_gap", None)
+    para.mark_rpr = {"sz": 2}
+    para.ppr["_anchor_only"] = True
+
+
+def _only_floating(items: list) -> bool:
+    """Only drawings placed outside the text flow (and marks): the line itself would be empty."""
+    found = False
+    for it in items:
+        if isinstance(it, (M.Shape, M.Image)) and it.floating:
+            found = True
+        elif isinstance(it, M.Text) and not it.text.strip():
+            continue
+        elif not isinstance(it, M.Bookmark):
+            return False
+    return found
 
 
 def _has_content(items: list) -> bool:
@@ -1699,7 +2010,7 @@ def _anchor(obj, pos) -> dict:
     vrel = {"PAPER": "page", "PAGE": "margin", "PARA": "paragraph", "LINE": "line"}.get(pos.get("vertRelTo") or "", "paragraph")
     ha = pos.get("horzAlign") or "LEFT"
     va = pos.get("vertAlign") or "TOP"
-    ho, vo = to_int(pos.get("horzOffset")) * 127, to_int(pos.get("vertOffset")) * 127
+    ho, vo = _signed(pos.get("horzOffset")) * 127, _signed(pos.get("vertOffset")) * 127
     out = {"wrap": {"SQUARE": "square", "TIGHT": "square", "THROUGH": "square", "TOP_AND_BOTTOM": "topAndBottom",
                     "BEHIND_TEXT": "none", "IN_FRONT_OF_TEXT": "none"}.get(wrap, "topAndBottom"),
            "behind": wrap == "BEHIND_TEXT", "h_rel": hrel, "v_rel": vrel,

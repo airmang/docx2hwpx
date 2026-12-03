@@ -18,7 +18,7 @@ SANS_ALT = "맑은 고딕"
 WINDOWS_FONTS = {
     "바탕", "바탕체", "굴림", "굴림체", "돋움", "돋움체", "궁서", "궁서체", "맑은 고딕", "맑은 고딕 Semilight", "새굴림",
     "Batang", "BatangChe", "Gulim", "GulimChe", "Dotum", "DotumChe", "Gungsuh", "GungsuhChe", "Malgun Gothic",
-    "Arial", "Arial Black", "Arial Narrow", "Times New Roman", "Courier New", "Calibri", "Cambria", "Candara",
+    "바탕체", "돋움체", "굴림체", "궁서체", "Arial", "Arial Black", "Arial Narrow", "Times New Roman", "Courier New", "Calibri", "Cambria", "Candara",
     "Consolas", "Constantia", "Corbel", "Georgia", "Tahoma", "Verdana", "Trebuchet MS", "Segoe UI",
     "Symbol", "Wingdings", "Webdings", "Lucida Console", "Comic Sans MS", "Impact", "Gulim", "MS Gothic",
     "MS Mincho", "SimSun", "MingLiU",
@@ -38,10 +38,18 @@ _SERIF = ("명조", "바탕", "신명", "궁서", "세명", "태명", "신문명
 _HANGUL = re.compile(r"[가-힣ㄱ-ㆎ]")
 
 
+# Hangul fonts whose Latin letters, digits and blanks are about half the character size: a monospaced
+# Windows face matches their line widths far better than 바탕 / 맑은 고딕 (measured in Word against Hangul:
+# hyphens, digits, Latin, blanks and Korean lines).
+MONO_FALLBACK = {"휴먼명조": "바탕체", "휴먼고딕": "돋움체", "한양중고딕": "돋움체"}
+
+
 def fallback(name: str) -> tuple[str | None, str | None]:
     """(alt font, w:family) for a font Word may lack; (None, family) when Word has it or no class is known."""
     if not name or name in WINDOWS_FONTS:
         return None, None
+    if name in MONO_FALLBACK:
+        return MONO_FALLBACK[name], "modern"
     sans = any(k.lower() in name.lower() for k in _SANS)
     serif = not sans and any(k.lower() in name.lower() for k in _SERIF)
     if sans:

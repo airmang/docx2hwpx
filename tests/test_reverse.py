@@ -259,14 +259,15 @@ def test_unsupported_hangul_features_are_reported_and_text_kept(tmp_path):
         '</hp:subList></hp:fieldBegin></hp:ctrl>'
         '<hp:t>메모붙은글</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="78"/></hp:ctrl></hp:run>'
         '<hp:run charPrIDRef="0"><hp:chart id="12"/></hp:run>'
+        '<hp:run charPrIDRef="0"><hp:arc id="13"><hp:sz width="1000" height="1000"/><hp:pos treatAsChar="0"/></hp:arc></hp:run>'
     )
     src = _patched_hwpx(tmp_path, extra)
     r = convert(src, tmp_path / "u.docx")
     assert r.ok, r.error
     got = {loss.feature: loss for loss in r.losses}
-    assert {"equation_omml", "shape", "textbox", "click_here", "chart"} <= set(got)
+    assert {"equation_omml", "shape", "click_here", "chart"} <= set(got) and "textbox" not in got
     assert "comment" not in got  # a Hangul memo becomes a Word comment
-    assert got["shape"].kind == "dropped" and got["textbox"].kind == "changed"
+    assert got["shape"].kind == "dropped" and got["shape"].count == 1  # the arc; ellipse and text box are drawn
     assert all(re.search(r"[가-힣]", loss.label) for loss in r.losses)
     z = zipfile.ZipFile(r.output)
     doc = xml(z, "word/document.xml")
@@ -277,6 +278,8 @@ def test_unsupported_hangul_features_are_reported_and_text_kept(tmp_path):
     c = comments.find(W + "comment")
     assert c.get(W + "author") == "가상작성자" and "메모내용" in "".join(t.text or "" for t in c.iter(W + "t"))
     assert doc.find(f".//{W}commentRangeStart") is not None and doc.find(f".//{W}commentReference") is not None
+    vml = "urn:schemas-microsoft-com:vml"
+    assert doc.find(f".//{{{vml}}}oval") is not None and doc.find(f".//{{{vml}}}rect/{{{vml}}}textbox") is not None
     m = "http://schemas.openxmlformats.org/officeDocument/2006/math"
     assert doc.find(f".//{{{m}}}oMath/{{{m}}}f") is not None  # a real Word fraction
 

@@ -28,7 +28,18 @@ PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 PR_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
-NSMAP = {"w": W_NS, "r": R_NS, "wp": WP_NS, "a": A_NS, "pic": PIC_NS, "m": M_NS}
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
+V_NS = "urn:schemas-microsoft-com:vml"
+O_NS = "urn:schemas-microsoft-com:office:office"
+W10_NS = "urn:schemas-microsoft-com:office:word"
+NSMAP = {"w": W_NS, "r": R_NS, "wp": WP_NS, "a": A_NS, "pic": PIC_NS, "m": M_NS, "mc": MC_NS, "w14": W14_NS,
+         "v": V_NS, "o": O_NS, "w10": W10_NS}
+MC = "{%s}" % MC_NS
+V = "{%s}" % V_NS
+O = "{%s}" % O_NS
+W10 = "{%s}" % W10_NS
+ROW_HEIGHT_MODE = "alt"  # "alt": Word's height as mc:Choice, Hangul's as mc:Fallback; "reduced"/"full" for measuring
 W = "{%s}" % W_NS
 R = "{%s}" % R_NS
 WP = "{%s}" % WP_NS
@@ -305,7 +316,10 @@ class DocxWriter:
         if d.get("line"):
             attrs["line"] = int(d["line"])
             attrs["lineRule"] = d.get("line_rule") or "auto"
-        if attrs:
+        fallback_line = d.get("_line_fallback")
+        if attrs and fallback_line and fallback_line != attrs.get("line"):
+            _alternate(ppr, lambda el: w("spacing", attrs, el), lambda el: w("spacing", dict(attrs, line=int(fallback_line)), el))
+        elif attrs:
             w("spacing", attrs, ppr)
 
     def rpr(self, parent, r: dict, mark: bool = False, extra: dict | None = None):
@@ -329,8 +343,13 @@ class DocxWriter:
         onoff(rp, "imprint", True if r.get("imprint") and not r.get("emboss") else None)
         if r.get("color"):
             w("color", {"val": r["color"]}, rp)
-        if r.get("spacing"):
-            w("spacing", {"val": max(-31680, min(31680, int(r["spacing"])))}, rp)
+        sp_word = max(-31680, min(31680, int(r.get("spacing") or 0)))
+        sp_hangul = max(-31680, min(31680, int(r.get("_spacing_fallback", sp_word) or 0)))
+        if sp_word == sp_hangul:
+            if sp_word:
+                w("spacing", {"val": sp_word}, rp)
+        else:
+            _alternate(rp, lambda el: w("spacing", {"val": sp_word}, el), lambda el: w("spacing", {"val": sp_hangul}, el))
         if r.get("w"):
             w("w", {"val": r["w"]}, rp)
         if r.get("position"):
@@ -374,6 +393,8 @@ class DocxWriter:
                 self.write_equation(p, it)
             elif isinstance(it, M.Comment):
                 self.write_comment_mark(p, it, story)
+            elif isinstance(it, M.Shape):
+                self.write_shape(p, it, part, story)
 
     def write_text(self, p, text: str, rpr: dict, extra: dict | None = None) -> None:
         if not text:
@@ -381,8 +402,9 @@ class DocxWriter:
         if GLYPH_SPACING and "spacing" not in (extra or {}):
             pieces = _glyph_spacing(text, rpr)
             if pieces is not None:
+                flat = rpr.get("spacing") or 0  # what Hangul's DOCX import reads back as the original spacing
                 for chunk, sp in pieces:
-                    self._write_run(p, chunk, rpr, dict(extra or {}, spacing=sp))
+                    self._write_run(p, chunk, rpr, dict(extra or {}, spacing=sp, _spacing_fallback=flat))
                 return
         self._write_run(p, text, rpr, extra)
 
@@ -415,7 +437,7 @@ class DocxWriter:
         t.text = "1"
 
     def write_note_ref(self, p, ref: M.NoteRef, story: str) -> None:
-        if story in ("footnote", "endnote", "note"):  # Word has no note inside a note: keep the text
+        if story in ("footnote", "endnote", "note", "textbox"):  # Word has no note inside a note: keep the text
             for b in ref.blocks:
                 if isinstance(b, M.Paragraph):
                     self.write_items(p, [i for i in b.items if not isinstance(i, M.Field)], self.main, story)
@@ -524,6 +546,82 @@ class DocxWriter:
         geom = etree.SubElement(sp, A + "prstGeom", prst="rect")
         etree.SubElement(geom, A + "avLst")
 
+    # ------------------------------------------------------------------ drawings (VML, as Hangul's own .docx)
+    def write_shape(self, p, shp: M.Shape, part: Part, story: str) -> None:
+        if story in ("footnote", "endnote", "note", "comment", "textbox"):
+            for b in shp.blocks or []:  # no drawing there in Word: keep its text in the line
+                if isinstance(b, M.Paragraph):
+                    self.write_items(p, b.items, part, story)
+            return
+        r = w("r", None, p)
+        pict = w("pict", None, r)
+        self.doc_pr_id += 1
+        style = [] if not shp.floating else ["position:absolute"]
+        if shp.floating:
+            style += _vml_position(shp, self.doc_pr_id)
+        style += [f"width:{shp.w:.2f}pt", f"height:{shp.h:.2f}pt"]
+        if shp.kind == "group":
+            el = etree.SubElement(pict, V + "group", {
+                "id": f"_x0000_g{self.doc_pr_id}", "style": ";".join(style),
+                "coordorigin": "0,0", "coordsize": f"{max(1, round(shp.w * 100))},{max(1, round(shp.h * 100))}"})
+            for c in shp.children:
+                cs = ["position:absolute", f"left:{round(c.x * 100)}", f"top:{round(c.y * 100)}",
+                      f"width:{max(1, round(c.w * 100))}", f"height:{max(1, round(c.h * 100))}"]
+                self.vml_leaf(el, c, cs, part, story, scale=100)
+        else:
+            el = self.vml_leaf(pict, shp, style, part, story, scale=1)
+        if shp.floating:
+            etree.SubElement(el, W10 + "wrap", type=shp.wrap if shp.wrap != "none" else "none")
+
+    def vml_leaf(self, parent, shp: M.Shape, style: list, part: Part, story: str, scale: int):
+        self.doc_pr_id += 1
+        attrs = {"id": f"_x0000_s{self.doc_pr_id}"}
+        if shp.image is not None:
+            name = self.media_name(shp.image)
+            rid = part.rel(REL_BASE + "image", name if part.name.count("/") == 1 else "../" + name)
+            el = etree.SubElement(parent, V + "shape", dict(attrs, style=";".join(style), stroked="f", filled="f"))
+            etree.SubElement(el, V + "imagedata", {R + "id": rid, O + "title": ""})
+            return el
+        tag = {"rect": "rect", "roundrect": "roundrect", "oval": "oval", "line": "line",
+               "polyline": "polyline"}.get(shp.kind, "rect")
+        if shp.blocks and shp.v_anchor != "top":
+            style = style + [f"v-text-anchor:{shp.v_anchor}"]
+        attrs["style"] = ";".join(style)
+        if tag == "roundrect":
+            attrs["arcsize"] = f"{shp.radius:.2f}"
+        unit = "" if scale != 1 else "pt"
+        if tag == "line":  # from/to carry the place (Hangul's own export writes them so)
+            (x1, y1), (x2, y2) = shp.points
+            ox, oy = (shp.x, shp.y) if (scale != 1 or shp.floating) else (0.0, 0.0)
+            attrs["from"] = f"{_vml_num((ox + x1) * scale)}{unit},{_vml_num((oy + y1) * scale)}{unit}"
+            attrs["to"] = f"{_vml_num((ox + x2) * scale)}{unit},{_vml_num((oy + y2) * scale)}{unit}"
+            keep = [s for s in style if not s.startswith(("left:", "top:", "width:", "height:", "margin-left:", "margin-top:"))]
+            if shp.floating and scale == 1:
+                keep += ["margin-left:0", "margin-top:0"]
+            attrs["style"] = ";".join(keep)
+        if tag == "polyline":
+            attrs["points"] = " ".join(f"{_vml_num(x * scale)}{unit},{_vml_num(y * scale)}{unit}" for x, y in shp.points)
+        if shp.stroke:
+            col, weight, dash = shp.stroke
+            attrs.update(strokecolor="#" + col, strokeweight=f"{weight:.2f}pt")
+        else:
+            attrs["stroked"] = "f"
+        if shp.fill and tag != "line":
+            attrs["fillcolor"] = "#" + shp.fill
+        else:
+            attrs["filled"] = "f"
+        el = etree.SubElement(parent, V + tag, attrs)
+        if shp.stroke and shp.stroke[2]:
+            etree.SubElement(el, V + "stroke", dashstyle=shp.stroke[2])
+        if shp.blocks:
+            tb = etree.SubElement(el, V + "textbox", inset=",".join(f"{v:.2f}pt" for v in shp.inset))
+            box = w("txbxContent", None, tb)
+            self.write_blocks(box, shp.blocks, part, "textbox")
+            _fix_tables(box)
+            if not len(box) or box[-1].tag != W + "p":
+                w("p", None, box)
+        return el
+
     def write_equation(self, p, eq: M.Equation) -> None:
         if eq.latex:
             try:
@@ -543,6 +641,9 @@ class DocxWriter:
     def write_table(self, parent, t: M.Table, part: Part, story: str) -> None:
         tbl = w("tbl", None, parent)
         tp = w("tblPr", None, tbl)
+        if t.float and story in ("body", "cell", "header", "footer"):
+            w("tblpPr", t.float, tp)
+            w("tblOverlap", {"val": "overlap"}, tp)
         w("tblW", {"w": sum(t.grid), "type": "dxa"}, tp)
         if t.jc in ("center", "right"):
             w("jc", {"val": t.jc}, tp)
@@ -563,7 +664,18 @@ class DocxWriter:
             tr = w("tr", None, tbl)
             trp = w("trPr", None, tr)
             if row.height:
-                w("trHeight", {"val": _word_row_height(row, cm), "hRule": row.height_rule or "atLeast"}, trp)
+                rule = row.height_rule or "atLeast"
+                word_h = 20 if row.text_filled and rule == "atLeast" else _word_row_height(row, cm)
+                if ROW_HEIGHT_MODE == "full" or word_h == row.height:
+                    w("trHeight", {"val": row.height, "hRule": rule}, trp)
+                elif ROW_HEIGHT_MODE == "reduced":
+                    w("trHeight", {"val": word_h, "hRule": rule}, trp)
+                else:  # Word reads the w14 choice, a reader without it the fallback (Hangul's own height)
+                    ac = etree.SubElement(trp, MC + "AlternateContent")
+                    ch = etree.SubElement(ac, MC + "Choice", Requires="w14")
+                    w("trHeight", {"val": word_h, "hRule": rule}, ch)
+                    fb = etree.SubElement(ac, MC + "Fallback")
+                    w("trHeight", {"val": row.height, "hRule": rule}, fb)
             if row.header:
                 w("tblHeader", None, trp)
             if len(trp) == 0:
@@ -698,9 +810,12 @@ class DocxWriter:
         part = Part(f"word/{kind}{self.hf_count}.xml", root)
         self.write_blocks(root, blocks or [], part, story=kind)
         if not len(root) or root[-1].tag != W + "p":
-            p = w("p", None, root)
-            ppr = w("pPr", None, p)
-            self.spacing(ppr, {"before": 0, "after": 0})
+            if len(root):  # Word needs a paragraph after a table: keep it from growing the header
+                self.tiny_paragraph(root)
+            else:
+                p = w("p", None, root)
+                ppr = w("pPr", None, p)
+                self.spacing(ppr, {"before": 0, "after": 0})
         _fix_tables(root)
         self.parts.append(part)
         return self.main.rel(REL_BASE + kind, f"{kind}{self.hf_count}.xml")
@@ -978,6 +1093,30 @@ def _glyph_spacing(text: str, rpr: dict) -> list[tuple[str, int]] | None:
     return out
 
 
+def _vml_num(v: float) -> str:
+    s = f"{v:.2f}".rstrip("0").rstrip(".")
+    return s if s not in ("", "-0") else "0"
+
+
+def _vml_position(shp: M.Shape, n: int) -> list:
+    out = [f"mso-position-horizontal-relative:{shp.h_rel}", f"mso-position-vertical-relative:{shp.v_rel}"]
+    out.append(f"mso-position-horizontal:{shp.h_align}" if shp.h_align else f"margin-left:{_vml_num(shp.x)}pt")
+    out.append(f"mso-position-vertical:{shp.v_align}" if shp.v_align else f"margin-top:{_vml_num(shp.y)}pt")
+    out.append(f"z-index:{-(251658240 - shp.z) if shp.behind else shp.z + 1}")
+    for side, v in zip(("left", "top", "right", "bottom"), shp.dist):
+        if v:
+            out.append(f"mso-wrap-distance-{side}:{_vml_num(v)}pt")
+    return out
+
+
+def _alternate(parent, word, other) -> None:
+    """A value only Word should use: mc:AlternateContent whose w14 choice Word takes, while a reader
+    without w14 (desktop Hangul's DOCX import, measured) takes the fallback."""
+    ac = etree.SubElement(parent, MC + "AlternateContent")
+    word(etree.SubElement(ac, MC + "Choice", Requires="w14"))
+    other(etree.SubElement(ac, MC + "Fallback"))
+
+
 def _word_row_height(row: M.Row, table_margins: dict) -> int:
     """Hangul's row height (cell size: margins and the line between rows included) as Word's trHeight.
 
@@ -1028,6 +1167,10 @@ def _all_rprs(model: M.Document):
                 yield from walk_items(it.items)
             if isinstance(it, M.NoteRef):
                 yield from walk_blocks(it.blocks)
+            if isinstance(it, M.Shape):
+                yield from walk_blocks(it.blocks)
+                for c in it.children:
+                    yield from walk_blocks(c.blocks)
 
     def walk_blocks(blocks):
         for b in blocks:

@@ -74,7 +74,39 @@ class Equation:
     rpr: dict
 
 
-Inline = Union[Text, Field, NoteRef, Hyperlink, Image, Bookmark, Equation, Comment]
+@dataclass
+class Shape:
+    """A drawing object (Hangul -> Word): rectangle, ellipse, line, polygon or text box.
+
+    Sizes and positions are in points; a shape inside a Hangul drawing group is already moved and
+    scaled to the group's drawn place. Written as VML (what desktop Hangul's own .docx export writes).
+    """
+    kind: str  # "rect" | "oval" | "line" | "polyline"
+    w: float
+    h: float
+    x: float = 0.0  # offset from the anchor frame (floating) in pt
+    y: float = 0.0
+    floating: bool = True
+    h_rel: str = "column"  # VML mso-position-horizontal-relative: page | margin | text | char
+    v_rel: str = "text"  # page | margin | text | line
+    h_align: str | None = None  # left | center | right (instead of x)
+    v_align: str | None = None  # top | center | bottom (instead of y)
+    wrap: str = "topAndBottom"  # square | topAndBottom | none
+    behind: bool = False
+    z: int = 0
+    stroke: tuple | None = None  # (color "RRGGBB", weight pt, dash or None)
+    fill: str | None = None  # "RRGGBB"
+    points: list = field(default_factory=list)  # polyline / line points in pt, relative to the shape box
+    radius: float = 0.0  # rounded corners (fraction 0..0.5)
+    blocks: list = field(default_factory=list)  # text box contents
+    inset: tuple = (2.83, 2.83, 2.83, 2.83)  # left, top, right, bottom (pt)
+    v_anchor: str = "top"  # text box contents: top | middle | bottom
+    image: Image | None = None  # a picture placed inside a drawing group
+    children: list = field(default_factory=list)  # kind "group": shapes placed in the group's box (pt)
+    dist: tuple = (0.0, 0.0, 0.0, 0.0)  # distance from wrapped text: left, top, right, bottom (pt)
+
+
+Inline = Union[Text, Field, NoteRef, Hyperlink, Image, Bookmark, Equation, Comment, Shape]
 
 
 @dataclass
@@ -111,6 +143,7 @@ class Row:
     height: int | None = None
     height_rule: str | None = None
     header: bool = False
+    text_filled: bool = False  # Hangul took the height from a cell's own text (Word: no minimum needed)
 
 
 @dataclass
@@ -123,6 +156,7 @@ class Table:
     cell_margins: dict = field(default_factory=dict)  # side -> twips
     page_break: bool = False  # Hangul -> Word: the table starts a new page
     column_break: bool = False
+    float: dict | None = None  # Hangul -> Word: w:tblpPr attributes of a table placed outside the text flow
 
 
 @dataclass
