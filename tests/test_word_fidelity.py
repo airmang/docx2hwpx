@@ -118,3 +118,14 @@ def test_picture_in_a_drawing_group_keeps_its_drawn_size(tmp_path):
     doc = etree.fromstring(zipfile.ZipFile(r.output).read("word/document.xml"))
     ext = next(doc.iter("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}extent"))
     assert (int(ext.get("cx")), int(ext.get("cy"))) == (round(22677 * 0.5) * 127, round(11338 * 0.25) * 127)
+
+
+def test_letter_spacing_follows_each_glyph_and_blanks_are_hangul_wide():
+    from docx2hwpx.docx_writer import _glyph_spacing
+
+    rpr = {"sz": 20, "spacing_pct": (-10, -10), "fonts": {"ascii": "함초롬바탕", "eastAsia": "함초롬바탕"}}
+    pieces = _glyph_spacing("가나 ab", rpr)
+    # Hangul syllable: 10 % of the 10 pt size; Latin: half of that; blank: half + Hangul's wider blank
+    assert pieces == [("가나", -20), (" ", -10 + round(0.201 * 200)), ("ab", -10)]
+    assert _glyph_spacing("가나다", {"sz": 20, "fonts": {"ascii": "함초롬바탕"}}) is None
+    assert _glyph_spacing("가 나", {"sz": 20, "fonts": {"ascii": "바탕체"}}) is None  # monospaced blank

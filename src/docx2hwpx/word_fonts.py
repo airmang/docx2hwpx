@@ -56,6 +56,31 @@ def is_hangul_only(name: str) -> bool:
     return bool(name) and name not in WINDOWS_FONTS and name not in HANGUL_TTF
 
 
+# How much wider (in em) Hangul draws a blank than Word draws the same font's blank: Hangul's blank is
+# about half the character size, Word uses the font's own (narrower) blank. Measured from the same lines
+# laid out by Hangul (native .hwpx) and by Word; monospaced faces already have a half-size blank.
+SPACE_EXTRA_EM = {
+    "바탕": 0.168, "돋움": 0.167, "굴림": 0.169, "궁서": 0.168, "맑은 고딕": 0.147, "새굴림": 0.169,
+    "함초롬바탕": 0.201, "함초롬돋움": 0.206, "HCR Batang": 0.201, "HCR Dotum": 0.206,
+    "HY신명조": 0.164, "HY중고딕": 0.167, "HY견고딕": 0.171, "HY견명조": 0.171, "HY헤드라인M": 0.169,
+    "한컴 고딕": 0.233,
+}
+HANGUL_ONLY_SPACE = True
+_MONO = {"바탕체", "굴림체", "돋움체", "궁서체", "BatangChe", "GulimChe", "DotumChe", "GungsuhChe"}
+
+
+def space_extra(name: str) -> float:
+    """Extra blank width (em) that makes Word's blank as wide as Hangul's, for a run in this font."""
+    if not name or name in _MONO:
+        return 0.0
+    if name in SPACE_EXTRA_EM:
+        return SPACE_EXTRA_EM[name]
+    if name in WINDOWS_FONTS or not HANGUL_ONLY_SPACE:
+        return 0.0
+    alt, _ = fallback(name)  # a font Word lacks is drawn in its fallback (measured the same way)
+    return SPACE_EXTRA_EM.get(alt or "", 0.0)
+
+
 _ODD = re.compile(r"[一-鿿｡-ﾟ]")
 _PDF_NAME = re.compile(r"^\*?(.+?)(?:,(?:Bold|Italic|BoldItalic))?-Identity-H$")
 

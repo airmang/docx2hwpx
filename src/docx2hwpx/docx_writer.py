@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 import zipfile
 from datetime import datetime, timezone
 
@@ -17,7 +18,7 @@ from lxml import etree
 
 from . import model as M
 from .losses import LossLog
-from .word_fonts import fallback, is_hangul_only
+from .word_fonts import fallback, is_hangul_only, space_extra
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -312,6 +313,8 @@ class DocxWriter:
         rp = w("rPr", None, parent)
         f = r.get("fonts")
         if f:
+            if SUBSTITUTE_FONTS:
+                f = {k: _substitute(v) for k, v in f.items()}
             w("rFonts", {"ascii": f.get("ascii"), "hAnsi": f.get("hAnsi"), "eastAsia": f.get("eastAsia"),
                          "cs": f.get("cs")}, rp)
         onoff(rp, "b", True if r.get("b") else None)
@@ -375,6 +378,15 @@ class DocxWriter:
     def write_text(self, p, text: str, rpr: dict, extra: dict | None = None) -> None:
         if not text:
             return
+        if GLYPH_SPACING and "spacing" not in (extra or {}):
+            pieces = _glyph_spacing(text, rpr)
+            if pieces is not None:
+                for chunk, sp in pieces:
+                    self._write_run(p, chunk, rpr, dict(extra or {}, spacing=sp))
+                return
+        self._write_run(p, text, rpr, extra)
+
+    def _write_run(self, p, text: str, rpr: dict, extra: dict | None) -> None:
         r = w("r", None, p)
         self.rpr(r, rpr, extra=extra)
         for i, chunk in enumerate(re.split(r"(\t|\n)", text)):
@@ -915,6 +927,54 @@ def _fix_tables(container) -> None:
                                                   W + "lineRule": "exact"})
             rp = etree.SubElement(ppr, W + "rPr")
             etree.SubElement(rp, W + "sz", {W + "val": "2"})
+
+
+# Letter spacing and blanks as Hangul lays them out (measured with native .hwpx lines in Hangul and the
+# same lines in desktop Word): Hangul's letter spacing is a percent of each glyph's own width (a full
+# Hangul syllable: the character size; Latin letters, digits and blanks: about half of it), and a blank
+# in Hangul is wider than the same font's blank in Word (word_fonts.space_extra). Word's w:spacing is
+# one fixed amount per run, so a text run is cut where the glyph class changes.
+GLYPH_SPACING = True
+SUBSTITUTE_FONTS = False  # measurement: draw Hangul-only fonts in their fallback, as a Word-only PC does
+
+
+def _substitute(name):
+    if name and is_hangul_only(name):
+        alt, _ = fallback(name)
+        return alt or name
+    return name
+
+
+def _char_class(ch: str) -> str:
+    if ch == " ":
+        return "space"
+    if ch in "\t\n":
+        return "ctl"
+    if unicodedata.east_asian_width(ch) in ("W", "F", "A") and ord(ch) > 0x2000:
+        return "full"
+    return "half"
+
+
+def _glyph_spacing(text: str, rpr: dict) -> list[tuple[str, int]] | None:
+    """Text cut into (chunk, w:spacing twips) pieces, or None when one run says it all."""
+    pct_full, pct_half = rpr.get("spacing_pct") or (0, 0)
+    fonts = rpr.get("fonts") or {}
+    size = (rpr.get("sz") or 20) * 10  # twips
+    ratio = (rpr.get("w") or 100) / 100
+    extra = space_extra(fonts.get("ascii") or fonts.get("eastAsia") or "")
+    if not pct_full and not pct_half and not (extra and " " in text):
+        return None
+    amount = {"full": pct_full / 100 * size * ratio, "half": pct_half / 100 * size * ratio * 0.5,
+              "space": pct_half / 100 * size * ratio * 0.5 + extra * size * ratio, "ctl": 0.0}
+    out: list[tuple[str, int]] = []
+    for ch in text:
+        sp = int(round(amount[_char_class(ch)]))
+        sp = max(-31680, min(31680, sp))
+        if out and (out[-1][1] == sp or ch in "\t\n"):
+            out[-1] = (out[-1][0] + ch, out[-1][1])
+        else:
+            out.append((ch, sp))
+    return out
 
 
 def _word_row_height(row: M.Row, table_margins: dict) -> int:

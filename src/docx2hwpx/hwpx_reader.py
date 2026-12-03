@@ -1,4 +1,4 @@
-"""Read a Hangul document (.hwpx, or .hwp converted in memory) into the intermediate model.
+﻿"""Read a Hangul document (.hwpx, or .hwp converted in memory) into the intermediate model.
 
 The .hwpx package is read as plain OWPML XML (Contents/header.xml + Contents/sectionN.xml). An .hwp
 file is opened with python-hwpx (`HwpxDocument.open`), which converts it to the same package in
@@ -539,6 +539,9 @@ class HwpxReader:
                 sp = to_int(k.get("hangul"), 0)
                 if sp:
                     r["spacing"] = int(round(height / 5 * sp / 100 * CHAR_SPACING_SCALE))
+                sp_latin = to_int(k.get("latin"), sp)
+                if sp or sp_latin:
+                    r["spacing_pct"] = (sp, sp_latin)
             elif t == "offset":
                 off = to_int(k.get("hangul"), 0)
                 if off:
