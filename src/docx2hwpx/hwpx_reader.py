@@ -1041,6 +1041,12 @@ class HwpxReader:
             pp.mark_rpr = first
             if self.native_lines and NATIVE_LINE_RULE != "auto":
                 _native_line(pp)
+        if len(result) == 1 and paras:  # Hangul's own line layout of this paragraph (lines, last line height)
+            lsa = kid(p_el, "linesegarray")
+            segs = kids(lsa, "lineseg") if lsa is not None else []
+            if segs:
+                paras[0].ppr["_hlines"] = len(segs)
+                paras[0].ppr["_hlast"] = tw(to_int(segs[-1].get("vertsize")))
         if heading is not None and paras:
             target = next((pp for pp in paras if _has_content(pp.items)), paras[0])
             if heading["type"] == "OUTLINE":
@@ -1466,16 +1472,20 @@ class HwpxReader:
                 for cc in range(col, col + cs):
                     occupied.setdefault((rr, cc), cell)
         heights: dict[int, list] = {}
+        filled: dict[int, bool] = {}  # a cell's own text fills the row in Hangul
         header_rows = set()
         for row, col, rs, cs, w, h, tc in cells:
             if rs == 1 and h > 0:
                 heights.setdefault(row, []).append(h)
+                used = _cell_text_height(tc, tmar)
+                if used is not None and used >= h - FILLED_SLACK:
+                    filled[row] = True
             if tc.get("header") == "1":
                 header_rows.add(row)
         for r in range(n_rows):
             row = M.Row(cells=[])
             hs = heights.get(r)
-            if hs:
+            if hs and not (filled.get(r) and tw(min(hs)) >= TALL_ROW):
                 row.height, row.height_rule = tw(min(hs)), "atLeast"
             row.header = r in header_rows and r == len([x for x in header_rows if x < r])
             c = 0
@@ -1514,6 +1524,7 @@ class HwpxReader:
         blocks = self.sub_blocks(tc, ctx, "cell")
         bf = self.bfills.get(tc.get("borderFillIDRef") or "") or {"sides": {}, "fill": None}
         borders = {side: bf["sides"].get(side) for side in ("top", "left", "bottom", "right")}
+        _cell_last_line(blocks)
         cell = M.Cell(blocks=blocks, borders=borders, fill=bf.get("fill"))
         if bf.get("diag"):
             self.losses.add("cell_diagonal")
@@ -1542,7 +1553,14 @@ class HwpxReader:
 NATIVE_LINE_RULE = "hybrid"
 # Hangul letter spacing (percent of the character size) in Word twips, at the half scale desktop
 # Hangul itself writes and reads back (measured: keeps page counts where the full scale does not).
+# Measured again in desktop Word (-10 % / -25 % lines against Hangul's own layout): half scale breaks
+# lines where Hangul does; full scale packs far more text into a line.
 CHAR_SPACING_SCALE = 0.5
+# A table row whose height Hangul took from a cell's own text (within FILLED_SLACK HWPUNIT) and that is at
+# least TALL_ROW twips tall is written without a row height: Word will not start an "at least" row on a
+# page that cannot hold all of it, so a long text cell jumped to the next page (measured in Word).
+FILLED_SLACK = 600
+TALL_ROW = 3000
 
 
 def _max_size(items: list, default: int) -> int:
@@ -1584,6 +1602,48 @@ def _native_line(para: M.Paragraph) -> None:
     if rule == "hybrid":
         rule = "atLeast" if pct < 100 or _has_tall_inline(para.items) else "exact"
     ppr["line"], ppr["line_rule"] = line, rule
+
+
+def _cell_text_height(tc, tmar: dict) -> int | None:
+    """Height (HWPUNIT) Hangul laid the cell's text out in, margins included; None without line data."""
+    sub = kid(tc, "subList")
+    if sub is None:
+        return None
+    bottom = None
+    last_pos = -1
+    for p in kids(sub, "p"):
+        lsa = kid(p, "linesegarray")
+        for ls in kids(lsa, "lineseg") if lsa is not None else []:
+            pos = to_int(ls.get("vertpos"))
+            if pos < last_pos:  # the cell broke across pages: its text fills the row
+                return 1 << 30
+            last_pos = pos
+            end = pos + to_int(ls.get("vertsize"))
+            bottom = end if bottom is None else max(bottom, end)
+    if bottom is None:
+        return None
+    m = kid(tc, "cellMargin") if tc.get("hasMargin") == "1" else None
+    if m is not None:
+        top, bot = to_int(m.get("top")), to_int(m.get("bottom"))
+    else:  # tmar is in twips
+        top, bot = (tmar.get("top") or 0) * 5, (tmar.get("bottom") or 0) * 5
+    return bottom + top + bot
+
+
+def _cell_last_line(blocks: list) -> None:
+    """Hangul sizes a cell to its last line's text height: the line gap of that last line is not part of
+    the cell. A Word exact line holds its whole pitch, so a one-line last paragraph gets the text height."""
+    last = blocks[-1] if blocks else None
+    while isinstance(last, M.Paragraph) and last.after:
+        last = last.after[-1]
+    if not isinstance(last, M.Paragraph):
+        return
+    ppr = last.ppr
+    if ppr.get("line_rule") != "exact" or ppr.get("_hlines") != 1 or not ppr.get("_hlast"):
+        return
+    if ppr.get("line_pct") is None and ppr.get("line_gap") is None:
+        return  # a fixed Hangul line: Hangul keeps it whole
+    ppr["line"] = max(20, min(int(ppr["line"]), int(ppr["_hlast"])))
 
 
 def _has_content(items: list) -> bool:

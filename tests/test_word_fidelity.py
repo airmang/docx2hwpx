@@ -1,0 +1,97 @@
+"""Hangul -> Word choices measured in desktop Word: font fallbacks, row heights, cell last lines."""
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+
+from lxml import etree
+
+from docx2hwpx import convert
+from docx2hwpx import model as M
+from docx2hwpx.docx_writer import _word_row_height
+from docx2hwpx.hwpx_reader import _cell_last_line, _cell_text_height
+from docx2hwpx.word_fonts import fallback, is_hangul_only, repair_name
+
+FIX = Path(__file__).parent / "fixtures" / "hwpx"
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _with_faces(tmp_path: Path, faces: dict[str, str]) -> Path:
+    """s1 with some font face names replaced in its header."""
+    dst = tmp_path / "faces.hwpx"
+    with zipfile.ZipFile(FIX / "s1_text.hwpx") as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "Contents/header.xml":
+                text = data.decode("utf-8")
+                for old, new in faces.items():
+                    text = text.replace(f'face="{old}"', f'face="{new}"')
+                data = text.encode("utf-8")
+            zout.writestr(info.filename, data)
+    return dst
+
+
+def test_font_classes_and_name_repair():
+    assert fallback("휴먼명조") == ("바탕", "roman")
+    assert fallback("한양중고딕") == ("맑은 고딕", "swiss")
+    assert fallback("신명 견고딕")[0] == "맑은 고딕"
+    assert fallback("바탕") == (None, None) and fallback("맑은 고딕") == (None, None)
+    assert fallback("Some Latin Face") == (None, None)
+    assert is_hangul_only("휴먼명조") and not is_hangul_only("함초롬바탕") and not is_hangul_only("굴림")
+    assert repair_name("바탕".encode("utf-8").decode("cp949")) == "바탕"
+    assert repair_name("*" + "한양신명조".encode("cp949").decode("cp932") + "-Identity-H") == "한양신명조"
+    assert repair_name("함초롬바탕") == "함초롬바탕"
+
+
+def test_hangul_only_fonts_get_a_word_fallback(tmp_path):
+    src = _with_faces(tmp_path, {"맑은 고딕": "휴먼명조", "돋움": "한양중고딕",
+                                 "바탕": "바탕".encode("utf-8").decode("cp949")})
+    r = convert(src, tmp_path / "out.docx")
+    assert r.ok, r.error
+    z = zipfile.ZipFile(r.output)
+    table = etree.fromstring(z.read("word/fontTable.xml"))
+    fonts = {f.get(W + "name"): f for f in table.iter(W + "font")}
+    assert fonts["휴먼명조"].find(W + "altName").get(W + "val") == "바탕"
+    assert fonts["한양중고딕"].find(W + "altName").get(W + "val") == "맑은 고딕"
+    assert fonts["한양중고딕"].find(W + "family").get(W + "val") == "swiss"
+    assert fonts["바탕"].find(W + "altName") is None  # repaired name, a font Word has
+    doc = z.read("word/document.xml").decode("utf-8")
+    assert 'w:eastAsia="휴먼명조"' in doc  # the run keeps its own font; Word falls back only when missing
+    labels = [l.label for l in r.losses]
+    assert "글꼴 대체: 휴먼명조 → 바탕 (워드에 이 글꼴이 없을 때)" in labels
+    assert any(l.feature == "font_name_repaired" for l in r.losses)
+
+
+def test_row_height_leaves_room_for_word_margins_and_border():
+    row = M.Row(cells=[M.Cell(blocks=[], borders={"top": ("single", 4, "000000")}),
+                       M.Cell(blocks=[], borders={"top": ("single", 9, "000000")}, margins={"top": 50, "bottom": 50})],
+                height=1000, height_rule="atLeast")
+    # Word draws an "at least" row as trHeight + top/bottom cell margins + top border
+    assert _word_row_height(row, {"top": 28, "bottom": 28}) == 1000 - 100 - 22
+    row.height_rule = "exact"
+    assert _word_row_height(row, {"top": 28, "bottom": 28}) == 1000
+
+
+def test_one_line_last_paragraph_of_a_cell_takes_its_text_height():
+    p = M.Paragraph(ppr={"line": 320, "line_rule": "exact", "line_pct": 160, "_hlines": 1, "_hlast": 200}, mark_rpr={}, items=[])
+    _cell_last_line([M.Paragraph(ppr={"line": 320, "line_rule": "exact", "line_pct": 160}, mark_rpr={}, items=[]), p])
+    assert p.ppr["line"] == 200
+    two = M.Paragraph(ppr={"line": 320, "line_rule": "exact", "line_pct": 160, "_hlines": 2, "_hlast": 200}, mark_rpr={}, items=[])
+    _cell_last_line([two])
+    assert two.ppr["line"] == 320  # Word may break it elsewhere: keep the pitch
+
+
+def _tc(segs: list[tuple[int, int]]):
+    hp = "http://www.hancom.co.kr/hwpml/2011/paragraph"
+    tc = etree.Element(f"{{{hp}}}tc")
+    sub = etree.SubElement(tc, f"{{{hp}}}subList")
+    p = etree.SubElement(sub, f"{{{hp}}}p")
+    lsa = etree.SubElement(p, f"{{{hp}}}linesegarray")
+    for pos, size in segs:
+        etree.SubElement(lsa, f"{{{hp}}}lineseg", vertpos=str(pos), vertsize=str(size))
+    return tc
+
+
+def test_cell_text_height_from_hangul_lines():
+    assert _cell_text_height(_tc([(0, 1000), (1600, 1000)]), {"top": 28, "bottom": 28}) == 2600 + 280
+    assert _cell_text_height(_tc([(0, 1000), (30000, 1000), (0, 1000)]), {"top": 0, "bottom": 0}) > 10 ** 6

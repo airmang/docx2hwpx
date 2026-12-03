@@ -551,7 +551,7 @@ class DocxWriter:
             tr = w("tr", None, tbl)
             trp = w("trPr", None, tr)
             if row.height:
-                w("trHeight", {"val": row.height, "hRule": row.height_rule or "atLeast"}, trp)
+                w("trHeight", {"val": _word_row_height(row, cm), "hRule": row.height_rule or "atLeast"}, trp)
             if row.header:
                 w("tblHeader", None, trp)
             if len(trp) == 0:
@@ -915,6 +915,25 @@ def _fix_tables(container) -> None:
                                                   W + "lineRule": "exact"})
             rp = etree.SubElement(ppr, W + "rPr")
             etree.SubElement(rp, W + "sz", {W + "val": "2"})
+
+
+def _word_row_height(row: M.Row, table_margins: dict) -> int:
+    """Hangul's row height (cell size: margins and the line between rows included) as Word's trHeight.
+
+    Measured in desktop Word: an "at least" row comes out as trHeight + the cells' top and bottom
+    margins + the row's top border, so those are taken off here to keep Hangul's row pitch.
+    """
+    h = row.height
+    if (row.height_rule or "atLeast") != "atLeast":
+        return h
+    margins = border = 0
+    for cell in row.cells:
+        m = cell.margins or table_margins
+        margins = max(margins, (m.get("top") or 0) + (m.get("bottom") or 0))
+        b = (cell.borders or {}).get("top")
+        if b and b[1]:
+            border = max(border, int(b[1]))
+    return max(20, h - margins - int(round(border * 2.5)))
 
 
 def _count(blocks) -> int:
