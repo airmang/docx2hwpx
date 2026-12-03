@@ -17,6 +17,7 @@ from lxml import etree
 
 from . import model as M
 from .losses import LossLog
+from .word_fonts import fallback, is_hangul_only
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -841,8 +842,16 @@ class DocxWriter:
                     names.add(v)
         for n in sorted(names):
             f = w("font", {"name": n}, root)
-            if re.search(r"[가-힣]", n):
+            alt, family = fallback(n)
+            if alt and alt != n:
+                w("altName", {"val": alt}, f)
+                if is_hangul_only(n):
+                    self.losses.add_note(f"font_substitute:{n}", "changed", f"글꼴 대체: {n} → {alt} (워드에 이 글꼴이 없을 때)")
+            if re.search(r"[가-힣]", n) or alt:
                 w("charset", {"val": "81"}, f)
+            if family:
+                w("family", {"val": family}, f)
+                w("pitch", {"val": "variable"}, f)
         return root
 
     def core_xml(self) -> bytes:

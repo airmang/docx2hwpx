@@ -29,6 +29,7 @@ from lxml import etree
 
 from . import model as M
 from .losses import LossLog
+from .word_fonts import repair_name
 
 OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 MAX_ENTRIES = 20000
@@ -370,13 +371,22 @@ class HwpxReader:
         self._ppr_cache: dict[str, tuple] = {}
         if head is None:
             return
+        repaired: set[str] = set()
         for el in head.iter():
             if not isinstance(el.tag, str):
                 continue
             t = L(el.tag)
             if t == "fontface":
                 lang = el.get("lang") or ""
-                self.fonts[lang] = {f.get("id"): f.get("face") or "" for f in kids(el, "font")}
+                faces = {}
+                for f in kids(el, "font"):
+                    face = f.get("face") or ""
+                    fixed = repair_name(face)
+                    if fixed != face and face not in repaired:
+                        repaired.add(face)
+                        self.losses.add("font_name_repaired")
+                    faces[f.get("id")] = fixed
+                self.fonts[lang] = faces
             elif t == "charPr":
                 self.charpr[el.get("id")] = el
             elif t == "paraPr":
