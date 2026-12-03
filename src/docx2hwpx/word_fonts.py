@@ -74,6 +74,10 @@ SPACE_EXTRA_EM = {
     "한컴 고딕": 0.233,
 }
 HANGUL_ONLY_SPACE = True
+# Applied at 0.7: a line Word draws a little too wide loses its last word to the next line (a whole line),
+# one a little too narrow costs nothing; measured over 1141 paragraphs against Hangul's own line count
+# (same count 1099 -> 1102, Word a line longer 18 -> 10) and on page counts.
+SPACE_EXTRA_SCALE = 0.7
 _MONO = {"바탕체", "굴림체", "돋움체", "궁서체", "BatangChe", "GulimChe", "DotumChe", "GungsuhChe"}
 
 
@@ -82,11 +86,11 @@ def space_extra(name: str) -> float:
     if not name or name in _MONO:
         return 0.0
     if name in SPACE_EXTRA_EM:
-        return SPACE_EXTRA_EM[name]
+        return SPACE_EXTRA_EM[name] * SPACE_EXTRA_SCALE
     if name in WINDOWS_FONTS or not HANGUL_ONLY_SPACE:
         return 0.0
     alt, _ = fallback(name)  # a font Word lacks is drawn in its fallback (measured the same way)
-    return SPACE_EXTRA_EM.get(alt or "", 0.0)
+    return SPACE_EXTRA_EM.get(alt or "", 0.0) * SPACE_EXTRA_SCALE
 
 
 _ODD = re.compile(r"[一-鿿｡-ﾟ]")
