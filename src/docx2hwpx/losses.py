@@ -51,20 +51,31 @@ CATALOG: dict[str, tuple[str, str]] = {
     "picture_effect": ("changed", "그림 효과 {n}개가 빠졌습니다"),
     "page_background": ("dropped", "쪽 배경 그림 {n}개가 빠졌습니다"),
     "hwp_other": ("dropped", "한글 문서에서 읽지 못한 내용 {n}곳이 빠졌습니다"),
+    "font_name_repaired": ("changed", "깨진 글꼴 이름 {n}개를 바로잡았습니다"),
 }
 
 
 class LossLog:
     def __init__(self) -> None:
         self.counts: Counter[str] = Counter()
+        self.notes: dict[str, tuple[str, str]] = {}  # feature -> (kind, fixed label)
 
     def add(self, feature: str, n: int = 1) -> None:
         if n > 0:
             self.counts[feature] += n
 
+    def add_note(self, feature: str, kind: str, label: str) -> None:
+        """A loss whose label names something (e.g. a font), not a count."""
+        self.notes[feature] = (kind, label)
+        self.counts[feature] += 1
+
     def to_list(self) -> list[Loss]:
         out = []
         for feature, n in sorted(self.counts.items()):
-            kind, label = CATALOG.get(feature, ("changed", feature + " {n}곳이 달라졌습니다"))
-            out.append(Loss(feature=feature, kind=kind, count=n, label=label.format(n=n)))  # type: ignore[arg-type]
+            if feature in self.notes:
+                kind, label = self.notes[feature]
+            else:
+                kind, label = CATALOG.get(feature, ("changed", feature + " {n}곳이 달라졌습니다"))
+                label = label.format(n=n)
+            out.append(Loss(feature=feature, kind=kind, count=n, label=label))  # type: ignore[arg-type]
         return out

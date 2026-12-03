@@ -83,7 +83,7 @@ def _same_file(a: Path, b: Path) -> bool:
 
 
 def convert_file(source: Path, output: Path, *, overwrite: bool = False,
-                 progress: ProgressCallback | None = None) -> ConversionResult:
+                 progress: ProgressCallback | None = None, keep_hangul_breaks: bool = True) -> ConversionResult:
     t0 = time.time()
     source, output = Path(source), Path(output)
 
@@ -115,7 +115,7 @@ def convert_file(source: Path, output: Path, *, overwrite: bool = False,
     if output.exists() and not overwrite:
         return fail("같은 이름의 파일이 이미 있습니다.")
     if direction == "to_docx":
-        return _to_docx(source, output, overwrite, report, fail, t0)
+        return _to_docx(source, output, overwrite, report, fail, t0, keep_hangul_breaks)
 
     reason = _check_input(source)
     if reason:
@@ -150,7 +150,8 @@ def convert_file(source: Path, output: Path, *, overwrite: bool = False,
                             seconds=time.time() - t0)
 
 
-def _to_docx(source: Path, output: Path, overwrite: bool, report, fail, t0) -> ConversionResult:
+def _to_docx(source: Path, output: Path, overwrite: bool, report, fail, t0,
+             keep_breaks: bool = True) -> ConversionResult:
     reason = _check_hangul_input(source)
     if reason:
         return fail(reason)
@@ -161,9 +162,9 @@ def _to_docx(source: Path, output: Path, overwrite: bool, report, fail, t0) -> C
     losses = LossLog()
     try:
         report(0.05, "한글 문서를 읽는 중")
-        model = read_hangul(source, losses)
+        model = read_hangul(source, losses, keep_breaks=keep_breaks)
         report(0.3, "Word 문서로 옮기는 중")
-        data = DocxWriter(model, losses, report).write()
+        data = DocxWriter(model, losses, report, keep_breaks=keep_breaks).write()
     except HangulReadError as ex:
         return fail(str(ex))
     except (zipfile.BadZipFile, EOFError):
