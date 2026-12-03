@@ -95,3 +95,26 @@ def _tc(segs: list[tuple[int, int]]):
 def test_cell_text_height_from_hangul_lines():
     assert _cell_text_height(_tc([(0, 1000), (1600, 1000)]), {"top": 28, "bottom": 28}) == 2600 + 280
     assert _cell_text_height(_tc([(0, 1000), (30000, 1000), (0, 1000)]), {"top": 0, "bottom": 0}) > 10 ** 6
+
+
+def test_picture_in_a_drawing_group_keeps_its_drawn_size(tmp_path):
+    """A grouped picture has no size of its own: its original size times the group's scale chain."""
+    dst = tmp_path / "group.hwpx"
+    with zipfile.ZipFile(FIX / "s4_page.hwpx") as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "Contents/section0.xml":
+                text = data.decode("utf-8")
+                i = text.index("<hp:pic ")
+                j = text.index("</hp:pic>", i)
+                pic = text[i:j]
+                pic = pic.replace('<hp:sz width="22677" widthRelTo="ABSOLUTE" height="11338" heightRelTo="ABSOLUTE" protect="0"/>', "")
+                pic = pic.replace("</hp:renderingInfo>",
+                                  '<hc:scaMatrix e1="0.5" e2="0" e3="0" e4="0" e5="0.25" e6="0"/></hp:renderingInfo>', 1)
+                data = (text[:i] + pic + text[j:]).encode("utf-8")
+            zout.writestr(info.filename, data)
+    r = convert(dst, tmp_path / "group.docx")
+    assert r.ok, r.error
+    doc = etree.fromstring(zipfile.ZipFile(r.output).read("word/document.xml"))
+    ext = next(doc.iter("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}extent"))
+    assert (int(ext.get("cx")), int(ext.get("cy"))) == (round(22677 * 0.5) * 127, round(11338 * 0.25) * 127)

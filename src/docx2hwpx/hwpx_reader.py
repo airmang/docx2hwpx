@@ -1306,6 +1306,17 @@ class HwpxReader:
             org = kid(pic, "orgSz")
             w = to_int(org.get("width"), 7200) if org is not None else 7200
             h = to_int(org.get("height"), 7200) if org is not None else 7200
+            # a picture in a drawing group: its scale chain (group, then its own) is in renderingInfo
+            ri = kid(pic, "renderingInfo")
+            sx = sy = 1.0
+            for m in kids(ri, "scaMatrix") if ri is not None else []:
+                try:
+                    sx *= float(m.get("e1") or 1)
+                    sy *= float(m.get("e5") or 1)
+                except ValueError:
+                    pass
+            if 0 < sx < 100 and 0 < sy < 100:
+                w, h = max(1, int(round(w * sx))), max(1, int(round(h * sy)))
         pos = kid(pic, "pos")
         floating = not force_inline and pos is not None and pos.get("treatAsChar") != "1"
         img = M.Image(data=data, fmt=fmt, cx=max(1, w * 127), cy=max(1, h * 127), rpr=rpr, floating=floating)
