@@ -887,6 +887,8 @@ class HwpxReader:
                 first = to_int(segs[0].get("vertpos"))
                 if "last_vpos" in sc and (first < sc["last_vpos"] or p_el.get("pageBreak") == "1"):
                     sc["page"] = sc.get("page", 0) + 1
+                    # a page Word also starts here (a page break): where a mid-section restart can split
+                    sc["page_start"] = len(ctx["sec"].blocks) if p_el.get("pageBreak") == "1" else None
                 pos = sc["last_vpos"] = first
                 for s in segs[1:]:
                     v = to_int(s.get("vertpos"))
@@ -1160,6 +1162,29 @@ class HwpxReader:
         ctx["sections"].append(new)
         ctx["sec"] = new
 
+    def split_section(self, ctx: dict, at: int) -> M.Section:
+        """A new Word section (next page) from block `at` of the current one; the blocks move over."""
+        sec: M.Section = ctx["sec"]
+        new = M.Section(page_w=sec.page_w, page_h=sec.page_h, landscape=sec.landscape, margins=dict(sec.margins),
+                        start_type="nextPage", gutter_top=sec.gutter_top, page_borders=sec.page_borders,
+                        footnote_pr=sec.footnote_pr, endnote_pr=sec.endnote_pr)
+        new.cols, new.col_space, new.col_widths, new.col_sep = sec.cols, sec.col_space, sec.col_widths, sec.col_sep
+        new.line_pitch, new.pg_fmt = sec.line_pitch, sec.pg_fmt
+        moved = sec.blocks[at:]
+        del sec.blocks[at:]
+        if moved and isinstance(moved[0], (M.Paragraph, M.Table)):
+            moved[0].page_break = False  # the section break starts the page
+            if isinstance(moved[0], M.Paragraph):
+                moved[0].ppr.pop("pageBreakBefore", None)
+        new.blocks = moved
+        hide = ctx["sec_ctx"].get("hide_first")
+        if hide and not sec.hide_first:  # first-page settings belong to the section that is closed now
+            sec.hide_first, sec.title_pg = tuple(sorted(hide)), True
+            ctx["sec_ctx"]["hide_first"] = set()
+        ctx["sections"].append(new)
+        ctx["sec"] = new
+        return new
+
     # ------------------------------------------------------------------ inline content
     def read_t(self, t_el, rpr: dict, add_text, story: _Story) -> None:
         add_text(t_el.text or "", rpr)
@@ -1229,8 +1254,16 @@ class HwpxReader:
                 add_text(str(to_int(c.get("num"), self.seq[nt]) or self.seq[nt]), rpr)
                 self.losses.add("auto_number")
         elif t == "newNum":
-            if (c.get("numType") or "") == "PAGE" and ctx["where"] == "body":
-                sec.pg_start = max(1, to_int(c.get("num"), 1))
+            if (c.get("numType") or "") == "PAGE" and ctx["where"] in ("body", "cell", "textbox"):
+                num = max(1, to_int(c.get("num"), 1))
+                sc = ctx["sec_ctx"]
+                start = sc.get("page_start")
+                if sc.get("page", 0) > 0 and start is not None and PAGE_RESTART_SPLIT:
+                    # Hangul restarts the numbers on this page: Word needs a new section from the page's start
+                    self.split_section(ctx, start).pg_start = num
+                    sc["page_start"] = None
+                else:
+                    sec.pg_start = num
         elif t == "pageNum":
             if ctx["where"] in ("body", "cell", "textbox"):
                 self.page_number(sec, c)
@@ -1786,6 +1819,7 @@ CHAR_SPACING_SCALE = 0.5
 FILLED_SLACK = 600
 ROW_TALLEST = True
 INLINE_TABLE_BOX = True
+PAGE_RESTART_SPLIT = True
 CELL_LAST_LINE = True
 TALL_ROW = 3000
 

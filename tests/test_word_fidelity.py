@@ -243,3 +243,31 @@ def test_small_table_in_a_line_of_text_becomes_an_inline_box(tmp_path):
     assert para.find(f".//{W}tbl") is None  # the one-cell table is the box itself
     box = next(para.iter(VML + "rect"))
     assert "width:40.00pt" in box.get("style") and "상자글" in "".join(t.text or "" for t in box.iter(W + "t"))
+
+
+def test_page_number_restart_on_a_later_page_starts_a_word_section(tmp_path):
+    dst = tmp_path / "newnum.hwpx"
+    seg = '<hp:linesegarray><hp:lineseg textpos="0" vertpos="{}" vertsize="1000" textheight="1000" baseline="850" ' \
+          'spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray>'
+    extra = ('<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="1" columnBreak="0" merged="0">'
+             '<hp:run charPrIDRef="0"><hp:t>새 쪽 첫 줄</hp:t></hp:run>' + seg.format(0) + '</hp:p>'
+             '<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+             '<hp:run charPrIDRef="0"><hp:ctrl><hp:newNum num="1" numType="PAGE"/></hp:ctrl><hp:t>번호 다시</hp:t></hp:run>'
+             + seg.format(1600) + '</hp:p>')
+    with zipfile.ZipFile(FIX / "s1_text.hwpx") as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "Contents/section0.xml":
+                text = data.decode("utf-8")
+                i = text.rindex("</hs:sec>")
+                data = (text[:i] + extra + text[i:]).encode("utf-8")
+            zout.writestr(info.filename, data)
+    r = convert(dst, tmp_path / "n.docx")
+    assert r.ok, r.error
+    doc = etree.fromstring(zipfile.ZipFile(r.output).read("word/document.xml"))
+    sects = list(doc.iter(W + "sectPr"))
+    assert len(sects) >= 2
+    assert sects[-1].find(W + "pgNumType").get(W + "start") == "1"
+    assert sects[-1].find(W + "type").get(W + "val") == "nextPage"
+    first_new = next(p for p in doc.iter(W + "p") if "새 쪽 첫 줄" in "".join(t.text or "" for t in p.iter(W + "t")))
+    assert first_new.find(f"{W}pPr/{W}pageBreakBefore") is None  # the section break starts the page
