@@ -18,7 +18,7 @@ from lxml import etree
 
 from . import model as M
 from .losses import LossLog
-from .word_fonts import fallback, is_hangul_only, space_extra
+from .word_fonts import HANGUL_TTF, fallback, is_hangul_only, space_extra
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -939,7 +939,7 @@ SUBSTITUTE_FONTS = False  # measurement: draw Hangul-only fonts in their fallbac
 
 
 def _substitute(name):
-    if name and is_hangul_only(name):
+    if name and (is_hangul_only(name) or (SUBSTITUTE_FONTS == "all" and name in HANGUL_TTF)):
         alt, _ = fallback(name)
         return alt or name
     return name
@@ -961,7 +961,8 @@ def _glyph_spacing(text: str, rpr: dict) -> list[tuple[str, int]] | None:
     fonts = rpr.get("fonts") or {}
     size = (rpr.get("sz") or 20) * 10  # twips
     ratio = (rpr.get("w") or 100) / 100
-    extra = space_extra(fonts.get("ascii") or fonts.get("eastAsia") or "")
+    face = fonts.get("ascii") or fonts.get("eastAsia") or ""
+    extra = space_extra(_substitute(face) if SUBSTITUTE_FONTS else face)
     if not pct_full and not pct_half and not (extra and " " in text):
         return None
     amount = {"full": pct_full / 100 * size * ratio, "half": pct_half / 100 * size * ratio * 0.5,
