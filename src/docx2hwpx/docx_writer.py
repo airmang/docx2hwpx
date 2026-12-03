@@ -33,6 +33,10 @@ W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
 WPS_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
 WPS = "{%s}" % WPS_NS
 INLINE_DRAWINGML = True
+# Hangul's "no overlap" on a floating picture does not stop it lying over other drawings (its own layout
+# shows them overlapping); in Word allowOverlap="0" makes Word move the other drawing's anchor line to the
+# next page (measured: a page-size background pushed a whole page of text down). Word gets overlap allowed.
+KEEP_NO_OVERLAP = False
 V_NS = "urn:schemas-microsoft-com:vml"
 O_NS = "urn:schemas-microsoft-com:office:office"
 W10_NS = "urn:schemas-microsoft-com:office:word"
@@ -506,7 +510,7 @@ class DocxWriter:
                 "distT": str(dist.get("top", 0)), "distB": str(dist.get("bottom", 0)),
                 "distL": str(dist.get("left", 0)), "distR": str(dist.get("right", 0)), "simplePos": "0",
                 "relativeHeight": str(251658240 + n), "behindDoc": "1" if anchor.get("behind") else "0",
-                "locked": "0", "layoutInCell": "1", "allowOverlap": "1" if anchor.get("overlap", True) else "0"})
+                "locked": "0", "layoutInCell": "1", "allowOverlap": "1" if anchor.get("overlap", True) or not KEEP_NO_OVERLAP else "0"})
             etree.SubElement(holder, WP + "simplePos", x="0", y="0")
             for axis, rel_key, off_key, al_key in (("H", "h_rel", "h_off", "h_align"), ("V", "v_rel", "v_off", "v_align")):
                 pos = etree.SubElement(holder, WP + "position" + axis, relativeFrom=anchor.get(rel_key) or "column")
