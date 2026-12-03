@@ -221,7 +221,7 @@ def test_s5_mixed(converted):
     assert doc.find(f".//{W}footerReference") is not None
     assert "word/numbering.xml" in z.namelist()
     r, _ = converted[("s5_mixed", "hwpx")]
-    assert r.losses == []
+    assert [loss.feature for loss in r.losses] == ["hangul_breaks"]  # the notice that Hangul's breaks are kept
 
 
 # ---------------------------------------------------------------------------- losses

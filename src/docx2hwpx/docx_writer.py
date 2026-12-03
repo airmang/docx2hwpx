@@ -100,8 +100,9 @@ class Part:
 
 
 class DocxWriter:
-    def __init__(self, model: M.Document, losses: LossLog, progress=None):
+    def __init__(self, model: M.Document, losses: LossLog, progress=None, keep_breaks: bool = False):
         self.model = model
+        self.keep_breaks = keep_breaks  # write the reader's LockBreaks: Hangul's own line and page breaks
         self.losses = losses
         self.progress = progress
         self.media: list[tuple[str, bytes]] = []
@@ -115,6 +116,8 @@ class DocxWriter:
         self.bookmark_id = 0
         self.bookmark_names: set[str] = set()
         self.hf_count = 0
+        self._slack = 0  # extra character spacing (twips) in the paragraph being written
+        self._scale = 0  # Word-only character width % in the paragraph being written (0: as Hangul's)
         self._done = 0
         self._total = max(1, sum(_count(s.blocks) for s in model.sections))
         self.omml = None
@@ -230,6 +233,11 @@ class DocxWriter:
 
     # ------------------------------------------------------------------ blocks
     def write_blocks(self, parent, blocks: list, part: Part, story: str) -> None:
+        if self.keep_breaks and story == "body":
+            if LOCK_PAGE_MODE == "hybrid":
+                _demote_risky_pages(blocks)
+            if LOCK_PAGE_MODE == "soft" or LOCK_SOFT_CHAINS:
+                _soft_keeps(blocks)
         for b in blocks:
             if isinstance(b, M.Paragraph):
                 self.write_paragraph(parent, b, part, story)
@@ -259,8 +267,15 @@ class DocxWriter:
             pass
         onoff(ppr, "keepNext", True if ppr_d.get("keepNext") else None)
         onoff(ppr, "keepLines", True if ppr_d.get("keepLines") else None)
+        soft = [t for t, k in (("keepNext", "_soft_next"), ("keepLines", "_soft_lines"))
+                if self.keep_breaks and ppr_d.get(k) and not ppr_d.get(t)]
+        if soft and story == "body":  # Hangul's page as one block Word moves whole (Word-only)
+            _alternate(ppr, lambda el: [w(t, None, el) for t in soft], lambda el: None)
+        hard = LOCK_PAGE_MODE in ("hard", "hybrid") and not ppr_d.get("_page_soft")
         if (para.page_break or ppr_d.get("pageBreakBefore")) and story == "body":
             w("pageBreakBefore", None, ppr)
+        elif self.keep_breaks and hard and ppr_d.get("_page_lock") == "page" and story == "body":
+            _alternate(ppr, lambda el: w("pageBreakBefore", None, el), lambda el: None)
         if "widowControl" in ppr_d:
             onoff(ppr, "widowControl", bool(ppr_d["widowControl"]))
         if para.num is not None and para.num[0] in self.model.numbering:
@@ -310,7 +325,13 @@ class DocxWriter:
         if para.column_break and story == "body":
             r = w("r", None, p)
             w("br", {"type": "column"}, r)
+        elif self.keep_breaks and hard and ppr_d.get("_page_lock") == "column" and story == "body":
+            self.write_lock_break(p, M.LockBreak(kind="column", rpr=para.mark_rpr or {}))
+        locked = self.keep_breaks and ppr_d.get("_locked")
+        outer = self._slack, self._scale
+        self._slack, self._scale = (LOCK_CHAR_SLACK, LOCK_CHAR_SCALE) if locked else (0, 0)
         self.write_items(p, para.items, part, story)
+        self._slack, self._scale = outer
         if len(ppr) == 0:
             p.remove(ppr)
 
@@ -324,6 +345,13 @@ class DocxWriter:
             attrs["line"] = int(d["line"])
             attrs["lineRule"] = d.get("line_rule") or "auto"
         fallback_line = d.get("_line_fallback")
+        if self.keep_breaks and d.get("_lock_line") and not fallback_line:
+            # Hangul's own line pitch for Word, the paragraph's line setting for Hangul's DOCX import
+            word = dict(attrs, line=int(d["_lock_line"]), lineRule="exact")
+            if word != attrs:
+                _alternate(ppr, lambda el: w("spacing", word, el),
+                           lambda el: w("spacing", attrs, el) if attrs else None)
+                return
         if attrs and fallback_line and fallback_line != attrs.get("line"):
             _alternate(ppr, lambda el: w("spacing", attrs, el), lambda el: w("spacing", dict(attrs, line=int(fallback_line)), el))
         elif attrs:
@@ -357,7 +385,10 @@ class DocxWriter:
                 w("spacing", {"val": sp_word}, rp)
         else:
             _alternate(rp, lambda el: w("spacing", {"val": sp_word}, el), lambda el: w("spacing", {"val": sp_hangul}, el))
-        if r.get("w"):
+        if r.get("_w_word") and r["_w_word"] != (r.get("w") or 100):
+            _alternate(rp, lambda el: w("w", {"val": r["_w_word"]}, el),
+                       lambda el: w("w", {"val": r["w"]}, el) if r.get("w") else None)
+        elif r.get("w"):
             w("w", {"val": r["w"]}, rp)
         if r.get("position"):
             w("position", {"val": int(r["position"])}, rp)
@@ -402,17 +433,30 @@ class DocxWriter:
                 self.write_comment_mark(p, it, story)
             elif isinstance(it, M.Shape):
                 self.write_shape(p, it, part, story)
+            elif isinstance(it, M.LockBreak):
+                if self.keep_breaks:
+                    self.write_lock_break(p, it)
 
     def write_text(self, p, text: str, rpr: dict, extra: dict | None = None) -> None:
         if not text:
             return
+        slack = self._slack
         if GLYPH_SPACING and "spacing" not in (extra or {}):
             pieces = _glyph_spacing(text, rpr)
             if pieces is not None:
                 flat = rpr.get("spacing") or 0  # what Hangul's DOCX import reads back as the original spacing
                 for chunk, sp in pieces:
-                    self._write_run(p, chunk, rpr, dict(extra or {}, spacing=sp, _spacing_fallback=flat))
+                    more = dict(extra or {}, spacing=sp + slack, _spacing_fallback=flat)
+                    if self._scale:
+                        more["_w_word"] = max(1, int(round((rpr.get("w") or 100) * self._scale / 100)))
+                    self._write_run(p, chunk, rpr, more)
                 return
+        if self._scale and "_w_word" not in (extra or {}):
+            extra = dict(extra or {}, _w_word=max(1, int(round((rpr.get("w") or 100) * self._scale / 100))))
+        if slack and "spacing" not in (extra or {}):
+            # a kept line a little narrower in Word than in Hangul, so Word never wraps it a second time
+            flat = rpr.get("spacing") or 0
+            extra = dict(extra or {}, spacing=flat + slack, _spacing_fallback=flat)
         self._write_run(p, text, rpr, extra)
 
     def _write_run(self, p, text: str, rpr: dict, extra: dict | None) -> None:
@@ -428,6 +472,15 @@ class DocxWriter:
                 t.text = chunk
                 if chunk != chunk.strip() or "  " in chunk:
                     t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+
+    def write_lock_break(self, p, br: M.LockBreak) -> None:
+        """Hangul's own line (page, column) break: Word takes the w14 choice, Hangul's DOCX import takes the
+        empty fallback and lays the line out itself. The run carries the line's own character shape, so the
+        break does not change the line's height."""
+        r = w("r", None, p)
+        self.rpr(r, br.rpr)
+        attrs = {"type": br.kind} if br.kind in ("page", "column") and LOCK_PAGE_MODE in ("hard", "hybrid") else None
+        _alternate(r, lambda el: w("br", attrs, el), lambda el: None)
 
     def write_field(self, p, f: M.Field, story: str) -> None:
         if f.kind == "NOTEREF":
@@ -865,9 +918,16 @@ class DocxWriter:
         w("type", {"val": sec.start_type or "nextPage"}, sp)
         w("pgSz", {"w": sec.page_w, "h": sec.page_h, "orient": "landscape" if sec.landscape else None}, sp)
         m = sec.margins
-        w("pgMar", {"top": m.get("top", 1440), "right": m.get("right", 1440), "bottom": m.get("bottom", 1440),
-                    "left": m.get("left", 1440), "header": m.get("header", 720), "footer": m.get("footer", 720),
-                    "gutter": m.get("gutter", 0)}, sp)
+        mar = {"top": m.get("top", 1440), "right": m.get("right", 1440), "bottom": m.get("bottom", 1440),
+               "left": m.get("left", 1440), "header": m.get("header", 720), "footer": m.get("footer", 720),
+               "gutter": m.get("gutter", 0)}
+        if self.keep_breaks and LOCK_BOTTOM_SLACK and _has_page_lock(sec.blocks):
+            # every page starts where Hangul's does: a little room below keeps a page whose content
+            # comes out a bit taller in Word from spilling its last line onto a page of its own
+            word = dict(mar, bottom=max(0, mar["bottom"] - LOCK_BOTTOM_SLACK))
+            _alternate(sp, lambda el: w("pgMar", word, el), lambda el: w("pgMar", mar, el))
+        else:
+            w("pgMar", mar, sp)
         if sec.page_borders:
             pb = w("pgBorders", {"offsetFrom": sec.page_borders.get("offset_from", "page")}, sp)
             for side in ("top", "left", "bottom", "right"):
@@ -1137,6 +1197,61 @@ def _fix_tables(container) -> None:
 # in Hangul is wider than the same font's blank in Word (word_fonts.space_extra). Word's w:spacing is
 # one fixed amount per run, so a text run is cut where the glyph class changes.
 GLYPH_SPACING = True
+LOCK_CHAR_SLACK = -8  # twips per character taken off (negative) in paragraphs whose Hangul lines are kept
+LOCK_CHAR_SCALE = 0  # Word-only character width (%) in paragraphs whose Hangul lines are kept (0: none)
+LOCK_PAGE_MODE = "hybrid"  # Hangul's page starts in Word: "hard" breaks, or "soft" keep-together chains
+LOCK_SOFT_CHAINS = False  # with hard breaks too: keep each Hangul page together as a chain
+LOCK_BOTTOM_SLACK = 400  # twips Word may run past Hangul's bottom margin when Hangul's page starts are kept
+
+
+def _demote_risky_pages(blocks: list) -> None:
+    """Hard page breaks only after a Hangul page of text: a table or drawing on the page may come out taller
+    in Word, and a forced break after it would leave its last bit alone on a page."""
+    risky = False
+    for b in blocks:
+        if isinstance(b, M.Table):
+            risky = True
+            continue
+        if not isinstance(b, M.Paragraph):
+            continue
+        if b.page_break:
+            risky = False
+        elif b.ppr.get("_page_lock"):
+            if risky:
+                b.ppr["_page_soft"] = True
+            risky = False
+        for it in b.items:
+            if isinstance(it, (M.Image, M.Shape, M.Equation)):
+                risky = True
+            elif isinstance(it, M.LockBreak) and it.kind != "line":
+                if risky:
+                    it.kind = "line"
+                risky = False
+        if b.after:
+            risky = True
+
+
+def _soft_keeps(blocks: list) -> None:
+    """Hangul's page as a keep-together chain: every paragraph but the page's last keeps with the next,
+    and a paragraph wholly on one page keeps its lines. Word moves a chain whole only when it fits a page."""
+    for i, b in enumerate(blocks):
+        if not isinstance(b, M.Paragraph) or not b.ppr.get("_locked") or b.after:
+            continue
+        nxt = blocks[i + 1] if i + 1 < len(blocks) else None
+        split = any(isinstance(it, M.LockBreak) and it.kind != "line" for it in b.items)
+        if not split:
+            b.ppr["_soft_lines"] = True
+        if isinstance(nxt, M.Paragraph) and not (nxt.page_break or nxt.ppr.get("_page_lock")):
+            b.ppr["_soft_next"] = True
+
+
+def _has_page_lock(blocks: list) -> bool:
+    for b in blocks:
+        if isinstance(b, M.Paragraph):
+            if b.ppr.get("_page_lock") or any(isinstance(i, M.LockBreak) and i.kind != "line" for i in b.items):
+                return True
+    return False
+
 SUBSTITUTE_FONTS = False  # measurement: draw Hangul-only fonts in their fallback, as a Word-only PC does
 
 

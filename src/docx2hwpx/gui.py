@@ -28,6 +28,7 @@ ST_PART = "일부 바뀜"
 ST_FAIL = "실패"
 
 SAME_FOLDER_LABEL = "원본과 같은 폴더"
+KEEP_BREAKS_LABEL = "한/글 쪽 모양 그대로 (워드에서 고치면 줄이 어색해질 수 있음)"
 
 
 # --------------------------------------------------------------------------- 화면과 무관한 도우미
@@ -311,6 +312,12 @@ class App:
                   text="워드는 .hwpx 로, 한글은 .docx 로 같은 이름에 저장됩니다. 같은 이름이 이미 있으면 '이름 (1)' 처럼 새 이름을 씁니다. 기존 파일은 덮어쓰지 않습니다."
                   ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
+        # 한글 -> 워드 선택
+        opt = ttk.LabelFrame(outer, text="한글→워드", padding=(10, 6))
+        opt.pack(fill="x", pady=(10, 0))
+        self.keep_breaks = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt, text=KEEP_BREAKS_LABEL, variable=self.keep_breaks).grid(row=0, column=0, sticky="w")
+
         # 자세한 내용
         det = ttk.LabelFrame(outer, text="자세한 내용", padding=(8, 6))
         det.pack(fill="both", pady=(10, 0))
@@ -482,10 +489,11 @@ class App:
         self.progress["value"] = 0
         self.status_var.set("변환을 시작합니다…")
         self._refresh_buttons()
-        self.worker = threading.Thread(target=self._work, args=(todo, target), daemon=True)
+        self.worker = threading.Thread(target=self._work, args=(todo, target, bool(self.keep_breaks.get())),
+                                       daemon=True)
         self.worker.start()
 
-    def _work(self, todo: list[Item], target: Path | None) -> None:
+    def _work(self, todo: list[Item], target: Path | None, keep_breaks: bool = True) -> None:
         total = len(todo)
         reserved: list[Path] = []
         for n, it in enumerate(todo):
@@ -501,7 +509,7 @@ class App:
                 self.msgs.put(("progress", it, (n + f) / total, text))
 
             try:
-                res = convert(it.source, out, overwrite=False, progress=cb)
+                res = convert(it.source, out, overwrite=False, progress=cb, keep_hangul_breaks=keep_breaks)
             except Exception as e:  # 변환 쪽이 약속을 어겨도 창은 계속 동작해야 한다
                 res = ConversionResult(source=it.source, output=out, ok=False,
                                        error=f"예상하지 못한 오류가 났습니다: {e}")

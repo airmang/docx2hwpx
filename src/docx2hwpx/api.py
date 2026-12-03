@@ -43,14 +43,19 @@ ProgressCallback = Callable[[float, str], None]  # (0.0-1.0, Korean status text)
 
 
 def convert(source: Path | str, output: Path | str, *, overwrite: bool = False,
-            progress: ProgressCallback | None = None) -> ConversionResult:
+            progress: ProgressCallback | None = None, keep_hangul_breaks: bool = True) -> ConversionResult:
     """Convert one file. Never raises for a bad input file: returns ok=False with a Korean one-line error.
 
     The direction comes from the source suffix: .docx -> .hwpx, .hwpx/.hwp -> .docx. The output suffix
     must match the direction (an .hwp/.hwpx output is always refused for a Hangul source: Hangul files
     are only read). Refuses to overwrite an existing output unless overwrite=True, and never writes over
     the source.
+
+    keep_hangul_breaks (Hangul -> Word only): Word keeps each line and page where Hangul broke it, so the
+    pages look as in Hangul; text edited later in Word keeps those breaks. False: Word lays the text out
+    itself.
     """
     from .core import convert_file  # the core lives in core.py; imported lazily so the GUI starts fast
 
-    return convert_file(Path(source), Path(output), overwrite=overwrite, progress=progress)
+    return convert_file(Path(source), Path(output), overwrite=overwrite, progress=progress,
+                        keep_hangul_breaks=keep_hangul_breaks)

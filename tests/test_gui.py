@@ -90,7 +90,7 @@ def test_cli_converts_with_unique_name_and_reports_losses(tmp_path, monkeypatch,
     (tmp_path / "in.hwpx").write_bytes(b"old")
     calls = []
 
-    def fake(source, output, *, overwrite=False, progress=None):
+    def fake(source, output, *, overwrite=False, progress=None, keep_hangul_breaks=True):
         calls.append((Path(source), Path(output), overwrite))
         return ConversionResult(Path(source), Path(output), ok=True,
                                 losses=[Loss("equation", "changed", 1, "수식 1개가 그림으로 바뀌었습니다")])
@@ -106,7 +106,7 @@ def test_cli_output_and_overwrite_flags(tmp_path, monkeypatch):
     src.write_bytes(b"x")
     seen = {}
 
-    def fake(source, output, *, overwrite=False, progress=None):
+    def fake(source, output, *, overwrite=False, progress=None, keep_hangul_breaks=True):
         seen.update(out=Path(output), overwrite=overwrite)
         return ConversionResult(Path(source), Path(output), ok=False, error="안 됨")
 
@@ -129,15 +129,17 @@ def test_cli_hangul_source_goes_to_docx(tmp_path, monkeypatch, capsys):
     src.write_bytes(b"x")
     calls = []
 
-    def fake(source, output, *, overwrite=False, progress=None):
-        calls.append((Path(source), Path(output), overwrite))
+    def fake(source, output, *, overwrite=False, progress=None, keep_hangul_breaks=True):
+        calls.append((Path(source), Path(output), overwrite, keep_hangul_breaks))
         return ConversionResult(Path(source), Path(output), ok=True)
 
     monkeypatch.setattr(cli, "convert", fake)
     assert cli.main([str(src)]) == 0
-    assert calls[-1][1] == tmp_path / "공문.docx"
+    assert calls[-1][1] == tmp_path / "공문.docx" and calls[-1][3] is True  # Hangul's breaks kept by default
     assert cli.main([str(src), "--overwrite"]) == 0
     assert calls[-1][1] == tmp_path / "공문.docx" and calls[-1][2] is True
+    assert cli.main([str(src), "--overwrite", "--reflow"]) == 0
+    assert calls[-1][3] is False
 
 
 def test_cli_converts_a_real_hangul_file(tmp_path, capsys):
@@ -189,7 +191,10 @@ def test_window_builds_adds_files_and_closes(tmp_path):
 def test_window_converts_in_worker_thread(tmp_path, monkeypatch):
     from docx2hwpx import gui
 
-    def fake(source, output, *, overwrite=False, progress=None):
+    seen = []
+
+    def fake(source, output, *, overwrite=False, progress=None, keep_hangul_breaks=True):
+        seen.append(keep_hangul_breaks)
         if progress:
             progress(0.5, "중간")
         return ConversionResult(Path(source), Path(output), ok=True)
@@ -208,5 +213,6 @@ def test_window_converts_in_worker_thread(tmp_path, monkeypatch):
             root.after(20)
         assert [i.status for i in app.items.values()] == ["완료", "완료", "완료"]
         assert [i.output.suffix for i in app.items.values()] == [".hwpx", ".hwpx", ".docx"]
+        assert seen == [True, True, True]  # 한/글 쪽 모양 그대로: 기본으로 켜짐
     finally:
         root.destroy()

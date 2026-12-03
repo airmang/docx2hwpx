@@ -53,6 +53,14 @@ class Image:
 
 
 @dataclass
+class LockBreak:
+    """Hangul -> Word: where Hangul starts a new line (or page/column) inside a paragraph. Written only when
+    Hangul's own breaks are kept, as a break Word takes and Hangul's DOCX import skips."""
+    kind: str = "line"  # "line" | "page" | "column"
+    rpr: dict = field(default_factory=dict)
+
+
+@dataclass
 class Bookmark:
     name: str
 
@@ -107,7 +115,7 @@ class Shape:
     fit_text: bool = False  # the text box grows with its contents
 
 
-Inline = Union[Text, Field, NoteRef, Hyperlink, Image, Bookmark, Equation, Comment, Shape]
+Inline = Union[Text, Field, NoteRef, Hyperlink, Image, Bookmark, Equation, Comment, Shape, LockBreak]
 
 
 @dataclass

@@ -304,6 +304,9 @@ class HwpxReader:
         self.seq = Counter()  # caption numbers (picture/table/equation)
         self.comment_seq = 0
         self.title = ""
+        self.keep_breaks = False  # mark where Hangul broke lines and pages (Word keeps them, see LockBreak)
+        self.lock_count = 0  # paragraphs whose lines were kept
+        self.lock_skipped = 0  # paragraphs whose line starts did not fit their text (left to Word)
 
     # ------------------------------------------------------------------ package
     def part(self, name: str) -> bytes | None:
@@ -879,25 +882,51 @@ class HwpxReader:
         style = self.styles.get(p_el.get("styleIDRef") or "")
         style_id = (style.get("engName") or style.get("name")) if style else None
         body = ctx["where"] == "body"
+        lsa = kid(p_el, "linesegarray")
+        segs = kids(lsa, "lineseg") if lsa is not None else []
+        resets: set[int] = set()  # lines Hangul put at the top of a new page (or column)
+        page_top = False  # the paragraph itself starts a page in Hangul (no page break of its own)
         if body:  # which page of the section Hangul laid this paragraph on (its line positions restart per page)
             sc = ctx["sec_ctx"]
-            lsa = kid(p_el, "linesegarray")
-            segs = kids(lsa, "lineseg") if lsa is not None else []
             if segs:
                 first = to_int(segs[0].get("vertpos"))
                 if "last_vpos" in sc and (first < sc["last_vpos"] or p_el.get("pageBreak") == "1"):
                     sc["page"] = sc.get("page", 0) + 1
                     # a page Word also starts here (a page break): where a mid-section restart can split
                     sc["page_start"] = len(ctx["sec"].blocks) if p_el.get("pageBreak") == "1" else None
+                    # the first line of a page sits at the paragraph's spacing before (Hangul keeps it at the
+                    # top); a line further down follows a table that went on to this page
+                    if p_el.get("pageBreak") != "1" and first <= (ppr.get("before") or 0) * 5 + 10:
+                        page_top = True
                 pos = sc["last_vpos"] = first
-                for s in segs[1:]:
+                for i, s in enumerate(segs[1:], 1):
                     v = to_int(s.get("vertpos"))
                     if v < pos:
                         sc["page"] = sc.get("page", 0) + 1
+                        resets.add(i)
                     pos = v
                 sc["last_vpos"] = pos
             elif p_el.get("pageBreak") == "1" and "last_vpos" in sc:
                 sc["page"] = sc.get("page", 0) + 1
+        locked = False
+        if self.keep_breaks and segs:
+            new_page = "column" if body and (ctx["sec"].cols or 1) > 1 else "page"
+            if len(segs) > 1:
+                tps = [to_int(s.get("textpos"), -1) for s in segs]
+                if tps[0] == 0 and all(b > a for a, b in zip(tps, tps[1:])):
+                    marks = {tp: (new_page if i in resets and LOCK_PAGES else "line")
+                             for i, tp in enumerate(tps[1:], 1)}
+                    locked = _mark_breaks(p_el, marks)
+                if locked:
+                    self.lock_count += 1
+                else:
+                    self.lock_skipped += 1
+            else:
+                locked = True
+            if not locked or not LOCK_PAGES:
+                page_top = False
+        else:
+            page_top = False
 
         def new_para(first: bool) -> M.Paragraph:
             pp = dict(ppr)
@@ -945,6 +974,9 @@ class HwpxReader:
             else:
                 sink.append(M.Text(text, rpr))
 
+        def add_break(kind, rpr: dict):
+            sink.append(M.LockBreak(kind=kind or "line", rpr=rpr))
+
         def place_table(tb: M.Table, inline: bool, caption):
             nonlocal cur
             before, after = caption
@@ -971,6 +1003,9 @@ class HwpxReader:
         def on_ctrl(c, rpr):
             nonlocal sink
             n = L(c.tag)
+            if n == LOCK_NAME:
+                add_break(c.get("kind"), rpr)
+                return
             if n == "colPr":
                 if body:
                     self.column_change(c, ctx)
@@ -996,7 +1031,7 @@ class HwpxReader:
                 pos = kid(ch, "pos")
                 inline = pos is None or pos.get("treatAsChar") == "1"
                 wrap = ch.get("textWrap") or "TOP_AND_BOTTOM"
-                own_text = any((t.text or "").strip() for r in kids(p_el, "run") for t in kids(r, "t"))
+                own_text = any("".join(t.itertext()).strip() for r in kids(p_el, "run") for t in kids(r, "t"))
                 if inline and own_text and INLINE_TABLE_BOX and ctx["where"] in ("body", "cell", "header") \
                         and not ctx.get("in_textbox") and len(tb.rows) <= 3:
                     # a small table set in a line of text (a page-number box in a footer): Word has no table
@@ -1074,19 +1109,24 @@ class HwpxReader:
             elif t in CTRLS:
                 on_ctrl(ch, rpr)
 
+        last_rpr = self.rpr(None)
         for run in kids(p_el):
             rt = L(run.tag)
             if rt != "run":
                 if rt in ("tbl", "pic"):
                     on_object(run, self.rpr(None))
+                elif rt == LOCK_NAME:
+                    add_break(run.get("kind"), last_rpr)
                 continue
-            rpr = self.rpr(run.get("charPrIDRef"))
+            rpr = last_rpr = self.rpr(run.get("charPrIDRef"))
             for ch in kids(run):
                 t = L(ch.tag)
                 if t == "secPr":
                     continue
                 if t == "t":
-                    self.read_t(ch, rpr, add_text, story)
+                    self.read_t(ch, rpr, add_text, story, add_break)
+                elif t == LOCK_NAME:
+                    add_break(ch.get("kind"), rpr)
                 elif t == "ctrl":
                     for c in kids(ch):
                         on_ctrl(c, rpr)
@@ -1104,6 +1144,14 @@ class HwpxReader:
             runs = [r for r in kids(p_el) if L(r.tag) == "run"]
             first = self.rpr(runs[-1].get("charPrIDRef")) if runs else self.rpr(None)
         paras = [b for b in result if isinstance(b, M.Paragraph)]
+        if locked:
+            for pp in paras:
+                lead = _trim_breaks(pp.items)
+                if lead and lead != "line" and body and not pp.page_break:
+                    pp.ppr["_page_lock"] = lead  # the page starts at this piece's first line
+                pp.ppr["_locked"] = True
+            if page_top and result and result[0] is para and not para.page_break:
+                para.ppr["_page_lock"] = "column" if (ctx["sec"].cols or 1) > 1 else "page"
         for pp in paras:
             pp.mark_rpr = first
             if self.native_lines and NATIVE_LINE_RULE != "auto":
@@ -1114,6 +1162,11 @@ class HwpxReader:
             if segs:
                 paras[0].ppr["_hlines"] = len(segs)
                 paras[0].ppr["_hlast"] = tw(to_int(segs[-1].get("vertsize")))
+                pitches = {to_int(s.get("vertsize")) + to_int(s.get("spacing")) for s in segs}
+                if locked and LOCK_PITCH and len(pitches) == 1 and min(pitches) > 0 \
+                        and all(isinstance(i, (M.Text, M.LockBreak, M.Bookmark, M.Field)) for i in paras[0].items):
+                    # each line as tall as Hangul made it: the lines Hangul put on a page fill Word's page alike
+                    paras[0].ppr["_lock_line"] = max(20, int(round(min(pitches) / 5)))
         if heading is not None and paras:
             target = next((pp for pp in paras if _has_content(pp.items)), paras[0])
             if heading["type"] == "OUTLINE":
@@ -1186,12 +1239,15 @@ class HwpxReader:
         return new
 
     # ------------------------------------------------------------------ inline content
-    def read_t(self, t_el, rpr: dict, add_text, story: _Story) -> None:
+    def read_t(self, t_el, rpr: dict, add_text, story: _Story, add_break=None) -> None:
         add_text(t_el.text or "", rpr)
         for c in t_el:
             if isinstance(c.tag, str):
                 n = L(c.tag)
-                if n == "tab":
+                if n == LOCK_NAME:
+                    if add_break is not None:
+                        add_break(c.get("kind"), rpr)
+                elif n == "tab":
                     add_text("\t", rpr)
                 elif n == "lineBreak":
                     add_text("\n", rpr)
@@ -1827,6 +1883,10 @@ PAGE_RESTART_SPLIT = False
 # Off: Hangul's own page-break rule for a table (rows only / whole table) as Word's cantSplit + keep-with-next
 # changed no Word page start and Hangul's DOCX import read it back worse (reopen page starts 63.2% -> 57.3%).
 TABLE_SPLIT_RULES = False
+# Hangul's own breaks kept (keep_breaks): also give each kept paragraph Hangul's own line pitch (Word-only
+# value), and force Hangul's page starts in Word. Switches for measuring.
+LOCK_PITCH = True
+LOCK_PAGES = True
 CELL_LAST_LINE = True
 TALL_ROW = 3000
 
@@ -2040,7 +2100,7 @@ def _only_floating(items: list) -> bool:
             found = True
         elif isinstance(it, M.Text) and not it.text.strip():
             continue
-        elif not isinstance(it, M.Bookmark):
+        elif not isinstance(it, (M.Bookmark, M.LockBreak)):
             return False
     return found
 
@@ -2053,7 +2113,7 @@ def _has_content(items: list) -> bool:
         elif isinstance(it, M.Hyperlink):
             if _has_content(it.items):
                 return True
-        elif not isinstance(it, M.Bookmark):
+        elif not isinstance(it, (M.Bookmark, M.LockBreak)):
             return True
     return False
 
@@ -2177,7 +2237,147 @@ def _grid_widths(cells: list, n_cols: int, table_w: int) -> list[int]:
     return widths
 
 
-def read_hangul(source, losses: LossLog) -> M.Document:
+def read_hangul(source, losses: LossLog, keep_breaks: bool = False) -> M.Document:
+    """keep_breaks: mark Hangul's own line and page breaks (from each paragraph's line layout) for Word."""
     files = open_package(source, losses)
     reader = HwpxReader(files, losses)
-    return reader.read()
+    reader.keep_breaks = keep_breaks
+    doc = reader.read()
+    if keep_breaks and reader.lock_count:
+        losses.add_note("hangul_breaks", "changed",
+                        "한/글의 줄·쪽 나눔을 그대로 옮겼습니다. 워드에서 글을 고치면 줄이 어색해질 수 있습니다")
+    return doc
+
+
+# ----------------------------------------------------------------------------- Hangul's own line breaks
+# Each hp:lineseg gives the text position where a line starts. Positions count Hangul's paragraph text:
+# a character is 1 (2 past the BMP), a tab 8, a control or object 8 (measured on desktop Hangul saves;
+# 2,672 multi-line starts in the public set all land on a unit boundary, none splits a Latin word).
+LOCK_NAME = "lockBreak"
+LOCK_TAG = "{urn:docx2hwpx:lock}" + LOCK_NAME
+_T_UNITS = {"tab": 8, "lineBreak": 1, "nbSpace": 1, "fwSpace": 1, "hyphen": 1}
+
+
+def _unit_slots(p_el):
+    """[(text position, character or None, where a mark goes in front of it)], or None when a unit of the
+    paragraph has no known size (highlighter and tracked-change marks: their lines are left to Word)."""
+    slots: list = []
+    pos = 0
+
+    def chars(text, holder, attr):
+        nonlocal pos
+        for k, c in enumerate(text or ""):
+            slots.append((pos, c, ("str", holder, attr, k)))
+            pos += 2 if ord(c) > 0xFFFF else 1
+
+    for run in p_el:
+        if not isinstance(run.tag, str):
+            continue
+        n = L(run.tag)
+        if n != "run":
+            if n in ("tbl", "pic"):
+                slots.append((pos, None, ("el", run)))
+                pos += 8
+            continue
+        for ch in run:
+            if not isinstance(ch.tag, str):
+                continue
+            t = L(ch.tag)
+            if t == "t":
+                chars(ch.text, ch, "text")
+                for c in ch:
+                    if not isinstance(c.tag, str):
+                        continue
+                    units = _T_UNITS.get(L(c.tag))
+                    if units is None:
+                        return None
+                    slots.append((pos, "\t" if L(c.tag) == "tab" else None, ("el", c)))
+                    pos += units
+                    chars(c.tail, c, "tail")
+            elif t == "ctrl":
+                for c in ch:
+                    if isinstance(c.tag, str):
+                        slots.append((pos, None, ("el", c)))
+                        pos += 8
+            elif t in ("markpenBegin", "markpenEnd"):
+                return None
+            else:
+                slots.append((pos, None, ("el", ch)))
+                pos += 8
+    return slots
+
+
+def _mark_breaks(p_el, marks: dict) -> bool:
+    """Put a mark element (LOCK_TAG, kind=line|page|column) in front of the unit at each text position.
+    False (nothing changed) when a position does not fit the paragraph's text: a stale line layout."""
+    slots = _unit_slots(p_el)
+    if not slots:
+        return False
+    at = {pos: i for i, (pos, _, _) in enumerate(slots)}
+    found = []
+    for tp, kind in marks.items():
+        i = at.get(tp)
+        if not i:
+            return False
+        a, b = slots[i - 1][1], slots[i][1]
+        if a and b and a.isascii() and b.isascii() and a.isalnum() and b.isalnum():
+            return False  # Hangul does not break inside a Latin word or a number: written for other text
+        found.append((i, kind))
+    for i, kind in sorted(found, reverse=True):
+        where = slots[i][2]
+        mk = etree.Element(LOCK_TAG, kind=kind)
+        if where[0] == "str":
+            _, holder, attr, k = where
+            if attr == "text":
+                s = holder.text
+                holder.text, mk.tail = s[:k], s[k:]
+                holder.insert(0, mk)
+            else:
+                s = holder.tail
+                holder.tail, mk.tail = s[:k], s[k:]
+                holder.addnext(mk)
+        else:
+            where[1].addprevious(mk)
+    return True
+
+
+def _trim_breaks(items: list) -> str | None:
+    """Drop breaks with nothing before or after them in the paragraph (a table split the line there) and
+    all but the last of breaks in a row. Returns the kind of a dropped leading break."""
+    flat: list = []  # (holder list, item)
+
+    def walk(lst):
+        for it in lst:
+            if isinstance(it, M.Hyperlink):
+                walk(it.items)
+            else:
+                flat.append((lst, it))
+    walk(items)
+
+    def content(it) -> bool:
+        if isinstance(it, M.Text):
+            return bool(it.text)
+        return not isinstance(it, (M.Bookmark, M.LockBreak))
+    drop = []
+    lead = None
+    seen = False
+    pending = None
+    for lst, it in flat:
+        if isinstance(it, M.LockBreak):
+            if not seen:
+                lead = it.kind if lead in (None, "line") else lead
+                drop.append((lst, it))
+            else:
+                if pending is not None:
+                    if pending[1].kind != "line" and it.kind == "line":
+                        it.kind = pending[1].kind
+                    drop.append(pending)
+                pending = (lst, it)
+        elif content(it):
+            seen = True
+            pending = None
+    if pending is not None:
+        drop.append(pending)
+    for lst, it in drop:
+        lst.remove(it)
+    return lead

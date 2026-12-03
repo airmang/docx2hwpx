@@ -34,6 +34,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", metavar="출력파일",
                    help="저장할 파일 이름 (입력이 하나일 때만; 워드 원본은 .hwpx, 한글 원본은 .docx)")
     p.add_argument("--overwrite", action="store_true", help="같은 이름의 결과 파일이 있으면 덮어씀")
+    p.add_argument("--reflow", action="store_true",
+                   help="한글 문서를 워드로 바꿀 때 한/글의 줄·쪽 나눔을 따르지 않고 워드가 다시 배치함 "
+                        "(기본: 한/글 쪽 모양 그대로)")
     p.add_argument("--version", action="store_true", help="버전을 보여 주고 끝냄")
     p.add_argument("--selftest", metavar="결과파일", help=argparse.SUPPRESS)
     p.add_argument("--selftest-docx", metavar="입력파일", help=argparse.SUPPRESS)
@@ -88,7 +91,8 @@ def run_cli(args: argparse.Namespace) -> int:
             if text:
                 print(f"  [{int(frac * 100):3d}%] {text}")
 
-        res = convert(src, out, overwrite=args.overwrite, progress=progress if len(sources) == 1 else None)
+        res = convert(src, out, overwrite=args.overwrite, progress=progress if len(sources) == 1 else None,
+                      keep_hangul_breaks=not args.reflow)
         _print_result(res)
         bad += 0 if res.ok else 1
     return 1 if bad else 0
