@@ -226,3 +226,20 @@ def test_word_only_values_sit_in_alternate_content():
     rac = blank.find(f"{W}rPr/{MCX}AlternateContent")
     assert int(rac.find(f"{MCX}Choice/{W}spacing").get(W + "val")) > 0
     assert rac.find(f"{MCX}Fallback/{W}spacing").get(W + "val") == "-10"
+
+
+def test_small_table_in_a_line_of_text_becomes_an_inline_box(tmp_path):
+    extra = (
+        '<hp:run charPrIDRef="0"><hp:t>쪽 번호 상자 앞글</hp:t>'
+        '<hp:tbl id="30" textWrap="TOP_AND_BOTTOM" rowCnt="1" colCnt="1"><hp:sz width="4000" height="2000"/>'
+        '<hp:pos treatAsChar="1"/><hp:tr><hp:tc><hp:subList><hp:p paraPrIDRef="0"><hp:run charPrIDRef="0">'
+        '<hp:t>상자글</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/>'
+        '<hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="4000" height="2000"/></hp:tc></hp:tr></hp:tbl></hp:run>'
+    )
+    r = convert(_patched(tmp_path, extra), tmp_path / "b.docx")
+    assert r.ok, r.error
+    doc = etree.fromstring(zipfile.ZipFile(r.output).read("word/document.xml"))
+    para = next(p for p in doc.iter(W + "p") if "쪽 번호 상자 앞글" in "".join(t.text or "" for t in p.iter(W + "t")))
+    assert para.find(f".//{W}tbl") is None  # the one-cell table is the box itself
+    box = next(para.iter(VML + "rect"))
+    assert "width:40.00pt" in box.get("style") and "상자글" in "".join(t.text or "" for t in box.iter(W + "t"))

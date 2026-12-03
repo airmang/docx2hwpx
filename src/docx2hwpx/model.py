@@ -104,6 +104,7 @@ class Shape:
     image: Image | None = None  # a picture placed inside a drawing group
     children: list = field(default_factory=list)  # kind "group": shapes placed in the group's box (pt)
     dist: tuple = (0.0, 0.0, 0.0, 0.0)  # distance from wrapped text: left, top, right, bottom (pt)
+    fit_text: bool = False  # the text box grows with its contents
 
 
 Inline = Union[Text, Field, NoteRef, Hyperlink, Image, Bookmark, Equation, Comment, Shape]

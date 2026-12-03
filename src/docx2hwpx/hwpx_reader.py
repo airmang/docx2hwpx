@@ -993,6 +993,37 @@ class HwpxReader:
                     return
                 pos = kid(ch, "pos")
                 inline = pos is None or pos.get("treatAsChar") == "1"
+                wrap = ch.get("textWrap") or "TOP_AND_BOTTOM"
+                own_text = any((t.text or "").strip() for r in kids(p_el, "run") for t in kids(r, "t"))
+                if inline and own_text and INLINE_TABLE_BOX and ctx["where"] in ("body", "cell", "header") \
+                        and not ctx.get("in_textbox") and len(tb.rows) <= 3:
+                    # a small table set in a line of text (a page-number box in a footer): Word has no table
+                    # inside a line, an inline text box holding it keeps the line
+                    sz = kid(ch, "sz")
+                    if sz is not None and to_int(sz.get("width")) > 0 and to_int(sz.get("height")) > 0:
+                        box = M.Shape(kind="rect", w=to_int(sz.get("width")) / 100, h=to_int(sz.get("height")) / 100,
+                                      floating=False, blocks=[tb], inset=(0.0, 0.0, 0.0, 0.0), fit_text=True)
+                        one = tb.rows[0].cells[0] if len(tb.rows) == 1 and len(tb.rows[0].cells) == 1 else None
+                        if one is not None:  # a one-cell box: the cell itself is the text box (Hangul shows that)
+                            b = (one.borders or {}).get("top")
+                            box.blocks = one.blocks or [M.Paragraph(ppr={}, mark_rpr={}, items=[])]
+                            box.stroke = (b[2], max(0.25, b[1] / 8), None) if b else None
+                            box.fill = one.fill
+                            m = one.margins or tb.cell_margins or {}
+                            box.inset = tuple((m.get(s) or 0) / 20 for s in ("left", "top", "right", "bottom"))
+                            box.v_anchor = {"center": "middle", "bottom": "bottom"}.get(one.valign or "", "top")
+                        sink.append(box)
+                        return
+                if not inline and FLOATING_TABLES and wrap in ("IN_FRONT_OF_TEXT", "BEHIND_TEXT") and \
+                        ctx["where"] in ("body", "cell", "header") and not ctx.get("in_textbox"):
+                    # Word tables always push text aside: a table over or under the text rides in a text box
+                    sz = kid(ch, "sz")
+                    holder = M.Shape(kind="rect", w=to_int(sz.get("width")) / 100 if sz is not None else 100,
+                                     h=to_int(sz.get("height")) / 100 if sz is not None else 20,
+                                     blocks=[tb], inset=(0.0, 0.0, 0.0, 0.0), fit_text=True)
+                    self.place(holder, ch, pos)
+                    sink.append(holder)
+                    return
                 if not inline and FLOATING_TABLES and ctx["where"] in ("body", "cell", "header") and (
                         (ch.get("textWrap") or "TOP_AND_BOTTOM") != "TOP_AND_BOTTOM"
                         or (pos.get("vertRelTo") or "PARA") != "PARA"):
@@ -1678,7 +1709,7 @@ class HwpxReader:
             row = M.Row(cells=[])
             hs = heights.get(r)
             if hs:  # Hangul draws a row as tall as its tallest cell
-                row.height, row.height_rule = tw(max(hs)), "atLeast"
+                row.height, row.height_rule = tw(max(hs) if ROW_TALLEST else min(hs)), "atLeast"
                 row.text_filled = bool(filled.get(r)) and row.height >= TALL_ROW
             row.header = r in header_rows and r == len([x for x in header_rows if x < r])
             c = 0
@@ -1753,6 +1784,8 @@ CHAR_SPACING_SCALE = 0.5
 # least TALL_ROW twips tall is written without a row height: Word will not start an "at least" row on a
 # page that cannot hold all of it, so a long text cell jumped to the next page (measured in Word).
 FILLED_SLACK = 600
+ROW_TALLEST = True
+INLINE_TABLE_BOX = True
 CELL_LAST_LINE = True
 TALL_ROW = 3000
 

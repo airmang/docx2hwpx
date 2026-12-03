@@ -30,11 +30,14 @@ PR_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
+WPS_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+WPS = "{%s}" % WPS_NS
+INLINE_DRAWINGML = True
 V_NS = "urn:schemas-microsoft-com:vml"
 O_NS = "urn:schemas-microsoft-com:office:office"
 W10_NS = "urn:schemas-microsoft-com:office:word"
 NSMAP = {"w": W_NS, "r": R_NS, "wp": WP_NS, "a": A_NS, "pic": PIC_NS, "m": M_NS, "mc": MC_NS, "w14": W14_NS,
-         "v": V_NS, "o": O_NS, "w10": W10_NS}
+         "v": V_NS, "o": O_NS, "w10": W10_NS, "wps": WPS_NS}
 MC = "{%s}" % MC_NS
 V = "{%s}" % V_NS
 O = "{%s}" % O_NS
@@ -554,6 +557,12 @@ class DocxWriter:
                     self.write_items(p, b.items, part, story)
             return
         r = w("r", None, p)
+        if not shp.floating and shp.kind != "group" and shp.image is None and INLINE_DRAWINGML:
+            # Word sets an inline VML shape against the top of a tall line; DrawingML sits on the baseline
+            # like a picture. Hangul's DOCX import takes the VML fallback.
+            ac = etree.SubElement(r, MC + "AlternateContent")
+            self.wps_inline(etree.SubElement(ac, MC + "Choice", Requires="wps"), shp, part)
+            r = etree.SubElement(ac, MC + "Fallback")
         pict = w("pict", None, r)
         self.doc_pr_id += 1
         style = [] if not shp.floating else ["position:absolute"]
@@ -572,6 +581,64 @@ class DocxWriter:
             el = self.vml_leaf(pict, shp, style, part, story, scale=1)
         if shp.floating:
             etree.SubElement(el, W10 + "wrap", type=shp.wrap if shp.wrap != "none" else "none")
+
+    def wps_inline(self, parent, shp: M.Shape, part: Part) -> None:
+        self.doc_pr_id += 1
+        n = self.doc_pr_id
+        cx, cy = max(1, int(shp.w * 12700)), max(1, int(shp.h * 12700))
+        drawing = w("drawing", None, parent)
+        inl = etree.SubElement(drawing, WP + "inline", distT="0", distB="0", distL="0", distR="0")
+        etree.SubElement(inl, WP + "extent", cx=str(cx), cy=str(cy))
+        etree.SubElement(inl, WP + "effectExtent", l="0", t="0", r="0", b="0")
+        etree.SubElement(inl, WP + "docPr", id=str(n), name=f"도형 {n}")
+        etree.SubElement(inl, WP + "cNvGraphicFramePr")
+        gd = etree.SubElement(etree.SubElement(inl, A + "graphic"), A + "graphicData", uri=WPS_NS)
+        sp = etree.SubElement(gd, WPS + "wsp")
+        etree.SubElement(sp, WPS + "cNvSpPr", txBox="1" if shp.blocks and shp.kind == "rect" else "0")
+        pr = etree.SubElement(sp, WPS + "spPr")
+        xf = etree.SubElement(pr, A + "xfrm")
+        etree.SubElement(xf, A + "off", x="0", y="0")
+        etree.SubElement(xf, A + "ext", cx=str(cx), cy=str(cy))
+        if shp.kind in ("polyline", "line"):
+            geom = etree.SubElement(pr, A + "custGeom")
+            for tag in ("avLst", "gdLst", "ahLst", "cxnLst"):
+                etree.SubElement(geom, A + tag)
+            etree.SubElement(geom, A + "rect", l="0", t="0", r="r", b="b")
+            pl = etree.SubElement(etree.SubElement(geom, A + "pathLst"), A + "path", w=str(cx), h=str(cy))
+            for i, (x, y) in enumerate(shp.points):
+                el = etree.SubElement(pl, A + ("moveTo" if i == 0 else "lnTo"))
+                etree.SubElement(el, A + "pt", x=str(int(x * 12700)), y=str(int(y * 12700)))
+        else:
+            prst = {"oval": "ellipse", "roundrect": "roundRect"}.get(shp.kind, "rect")
+            geom = etree.SubElement(pr, A + "prstGeom", prst=prst)
+            av = etree.SubElement(geom, A + "avLst")
+            if prst == "roundRect":
+                etree.SubElement(av, A + "gd", name="adj", fmla=f"val {int(shp.radius * 100000)}")
+        if shp.fill and shp.kind != "line":
+            etree.SubElement(etree.SubElement(pr, A + "solidFill"), A + "srgbClr", val=shp.fill)
+        else:
+            etree.SubElement(pr, A + "noFill")
+        ln = etree.SubElement(pr, A + "ln")
+        if shp.stroke:
+            col, weight, dash = shp.stroke
+            ln.set("w", str(int(weight * 12700)))
+            etree.SubElement(etree.SubElement(ln, A + "solidFill"), A + "srgbClr", val=col)
+            if dash:
+                etree.SubElement(ln, A + "prstDash", val={"dot": "sysDot", "dash": "dash", "dashDot": "dashDot",
+                                                          "longDash": "lgDash"}.get(dash, "dash"))
+        else:
+            etree.SubElement(ln, A + "noFill")
+        if shp.blocks:
+            box = w("txbxContent", None, etree.SubElement(sp, WPS + "txbx"))
+            self.write_blocks(box, shp.blocks, part, "textbox")
+            _fix_tables(box)
+            if not len(box) or box[-1].tag != W + "p":
+                w("p", None, box)
+        l_, t_, r_, b_ = (str(int(v * 12700)) for v in shp.inset)
+        body = etree.SubElement(sp, WPS + "bodyPr", lIns=l_, tIns=t_, rIns=r_, bIns=b_,
+                                anchor={"middle": "ctr", "bottom": "b"}.get(shp.v_anchor, "t"))
+        if shp.fit_text:
+            etree.SubElement(body, A + "spAutoFit")
 
     def vml_leaf(self, parent, shp: M.Shape, style: list, part: Part, story: str, scale: int):
         self.doc_pr_id += 1
@@ -615,6 +682,8 @@ class DocxWriter:
             etree.SubElement(el, V + "stroke", dashstyle=shp.stroke[2])
         if shp.blocks:
             tb = etree.SubElement(el, V + "textbox", inset=",".join(f"{v:.2f}pt" for v in shp.inset))
+            if shp.fit_text:
+                tb.set("style", "mso-fit-shape-to-text:t")
             box = w("txbxContent", None, tb)
             self.write_blocks(box, shp.blocks, part, "textbox")
             _fix_tables(box)
