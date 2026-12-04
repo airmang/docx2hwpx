@@ -1,8 +1,8 @@
 """Write the intermediate model as .hwpx with python-hwpx.
 
-Public engine API is used wherever it exists; the few raw OWPML touches (page-number autoNum,
-list head attributes, outline numbering reference, empty-run cleanup) copy the shape desktop
-Hangul writes when it converts a .docx itself. No line-layout cache (hp:linesegarray) is written:
+Public engine API is used wherever it exists; the two raw OWPML touches left (a page-number
+autoNum in any paragraph, empty-run cleanup) copy the shape desktop Hangul writes when it
+converts a .docx itself. No line-layout cache (hp:linesegarray) is written:
 Hangul lays the text out when it opens the file.
 """
 from __future__ import annotations
@@ -19,11 +19,14 @@ from . import model as M
 from .losses import LossLog
 
 HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
-HH = "{http://www.hancom.co.kr/hwpml/2011/head}"
 
 DEFAULT_FACE = "맑은 고딕"
 LANGS_EA = ("HANGUL", "HANJA", "JAPANESE", "SYMBOL")
 LANGS_LATIN = ("LATIN", "OTHER", "USER")
+
+# List heads as Hangul writes them for a converted Word list: no auto indent (the paragraph carries
+# Word's hanging indent), the width of the number itself, a 110% gap before the text.
+WORD_LIST_HEAD = {"auto_indent": False, "use_instance_width": True, "text_offset": 110, "text_offset_type": "PERCENT"}
 
 # What desktop Hangul writes into a document it converts from Word: Word-compatible layout (line
 # height from the font as Word does, spacing after the last paragraph, table anchoring, ...).
@@ -98,6 +101,12 @@ def hu(twips) -> int:
 
 def emu_hu(emu) -> int:
     return max(1, int(round(emu / 127)))
+
+
+def _emu_offset(emu) -> int:
+    """A picture offset, EMU -> HWPUNIT. It may point left of / above its frame: the engine writes a
+    negative offset as Hangul does (unsigned 32-bit) and Hangul draws it there."""
+    return int(emu or 0) // 127
 
 
 # Chinese/Japanese font names as Word stores them -> the names a Korean Windows (and Hangul) knows them by
@@ -218,7 +227,6 @@ class HwpxWriter:
         self._default = None
         self._para_done = 0
         self._para_total = max(1, _count_paragraphs(model))
-        self.header_el = self.doc.oxml.headers[0].element
 
     # ---------------------------------------------------------------- shapes
     def char_shape(self, rpr: dict) -> str:
@@ -418,8 +426,7 @@ class HwpxWriter:
                 ch = "○"
             bid = self._bullet.get(ch)
             if bid is None:
-                bid = str(self.styles.ensure_bullet(ch))
-                self._patch_head(f"{HH}bullet", bid)
+                bid = str(self.styles.ensure_bullet(ch, **WORD_LIST_HEAD))
                 self._bullet[ch] = bid
             return {"type": "BULLET", "idRef": int(bid), "level": 0}
         hid = self._num.get(nid)
@@ -428,42 +435,26 @@ class HwpxWriter:
             for i in range(10):
                 lv = levels.get(i)
                 if lv is None or i > 8:
-                    spec.append({"text": ""})
+                    spec.append({"text": "", **WORD_LIST_HEAD})
                     continue
                 text = re.sub(r"%(\d)", lambda m: "^" + m.group(1), lv["text"] or "")
                 fmt = NUM_FORMAT.get(lv["fmt"], "DIGIT")
-                spec.append({"text": text, "number_format": fmt, "start": max(0, min(65535, lv["start"]))})
+                spec.append({"text": text, "number_format": fmt, "start": max(0, min(65535, lv["start"])),
+                             **WORD_LIST_HEAD})
             try:
                 info = self.styles.add_numbering(spec)
             except Exception:  # noqa: BLE001 - a level pattern the engine refuses: plain digits
-                info = self.styles.add_numbering([{"text": "^%d." % (i + 1)} for i in range(9)] + [{"text": ""}])
+                info = self.styles.add_numbering([{"text": "^%d." % (i + 1), **WORD_LIST_HEAD} for i in range(9)]
+                                                 + [{"text": "", **WORD_LIST_HEAD}])
             hid = str(info.id)
-            self._patch_head(f"{HH}numbering", hid)
             self._num[nid] = hid
         return {"type": "NUMBER", "idRef": int(hid), "level": min(ilvl, 9)}
 
-    def _patch_head(self, tag: str, hid: str):
-        """List heads as Hangul writes them for a converted Word list: no auto indent (the paragraph
-        carries Word's hanging indent), width of the number itself, a 110% gap before the text."""
-        for el in self.header_el.iter(tag):
-            if el.get("id") == hid:
-                for ph in el.iter(f"{HH}paraHead"):
-                    ph.set("useInstWidth", "1")
-                    ph.set("autoIndent", "0")
-                    ph.set("textOffsetType", "PERCENT")
-                    ph.set("textOffset", "110")
-        self.doc.oxml.headers[0].mark_dirty()
-
     def outline_heading(self, level: int):
         if self._outline_id is None:
-            info = self.styles.add_numbering([{"text": ""} for _ in range(10)])
+            info = self.styles.add_numbering([{"text": "", "auto_indent": False, "text_offset": 0}
+                                              for _ in range(10)])
             self._outline_id = str(info.id)
-            for el in self.header_el.iter(f"{HH}numbering"):
-                if el.get("id") == self._outline_id:
-                    for ph in el.iter(f"{HH}paraHead"):
-                        ph.set("autoIndent", "0")
-                        ph.set("textOffset", "0")
-            self.doc.oxml.headers[0].mark_dirty()
         return {"type": "OUTLINE", "idRef": 0, "level": max(0, min(level, 9))}
 
     # ---------------------------------------------------------------- document
@@ -503,30 +494,12 @@ class HwpxWriter:
             body_sink.close()
         if self._outline_id is not None:
             for s in self.doc.sections:
-                s.properties.element.set("outlineShapeIDRef", self._outline_id)
-        self.set_word_compatibility()
+                s.properties.outline_shape_id_ref = self._outline_id
+        # marked as converted from Word, with the layout options Hangul sets when it does so
+        self.doc.parts.set_document_options(target_program="MS_WORD", layout_compatibility=WORD_LAYOUT_COMPAT)
         for s in self.doc.sections:
             s.mark_dirty()
         return self.doc
-
-    def set_word_compatibility(self):
-        """Mark the document as converted from Word, as Hangul does (no API for hh:compatibleDocument)."""
-        head = self.header_el
-        comp = head.find(f"{HH}compatibleDocument")
-        if comp is None:
-            comp = etree.Element(f"{HH}compatibleDocument")
-            anchor = head.find(f"{HH}docOption")
-            if anchor is not None:
-                anchor.addprevious(comp)
-            else:
-                head.append(comp)
-        comp.set("targetProgram", "MS_WORD")
-        for child in list(comp):
-            comp.remove(child)
-        layout = etree.SubElement(comp, f"{HH}layoutCompatibility")
-        for name in WORD_LAYOUT_COMPAT:
-            etree.SubElement(layout, f"{HH}{name}")
-        self.doc.oxml.headers[0].mark_dirty()
 
     def setup_page(self, idx: int, sec: M.Section):
         short, long_ = sorted((sec.page_w, sec.page_h))
@@ -675,12 +648,7 @@ class HwpxWriter:
             note = p.add_footnote("", char_pr_id_ref=cp)
         else:
             note = p.add_endnote("", char_pr_id_ref=cp)
-        # the engine numbers a new note "1)"; Hangul writes Word's notes as superscript digits
-        note.element.attrib.pop("suffixChar", None)
-        for fmt in note.element.iter(f"{HP}autoNumFormat"):
-            fmt.set("suffixChar", "")
-            fmt.set("prefixChar", "")
-            fmt.set("supscript", "1")
+        # the note number follows the section's note shape (superscript digits, see setup_page)
         first = note.paragraphs[0] if note.paragraphs else None
 
         def make(pp, cp_, n=note):
@@ -699,12 +667,9 @@ class HwpxWriter:
             text = "".join(t.text for t in texts).replace("\n", " ").replace("\t", " ")
             cp = self.char_shape(texts[0].rpr)
             try:
-                p.add_hyperlink(link.url, text, char_pr_id_ref=cp)
-                # the field's begin/end runs take the link's character shape, as in Hangul's own files
-                for run in p.element.findall(f"{HP}run"):
-                    if run.get("charPrIDRef") == "0" and (run.find(f"{HP}ctrl/{HP}fieldBegin") is not None
-                                                         or run.find(f"{HP}ctrl/{HP}fieldEnd") is not None):
-                        run.set("charPrIDRef", cp)
+                # with nothing before it, Hangul writes the field runs in the link's shape too
+                first = p.element.find(f"{HP}run") is None
+                p.add_hyperlink(link.url, text, char_pr_id_ref=cp, field_char_pr_id_ref=cp if first else None)
             except Exception:  # noqa: BLE001 - a target the engine refuses: keep the words
                 self.write_items(p, texts)
             if others:
@@ -750,16 +715,14 @@ class HwpxWriter:
             pos["horzOffset"] = 0
         else:
             pos["horzAlign"] = "LEFT"
-            pos["horzOffset"] = max(0, a.get("h_off", 0) // 127)
+            pos["horzOffset"] = _emu_offset(a.get("h_off", 0))
         if "v_align" in a:
             pos["vertAlign"] = {"top": "TOP", "center": "CENTER", "bottom": "BOTTOM", "inside": "INSIDE",
                                 "outside": "OUTSIDE"}.get(a["v_align"], "TOP")
             pos["vertOffset"] = 0
         else:
             pos["vertAlign"] = "TOP"
-            pos["vertOffset"] = max(0, a.get("v_off", 0) // 127)
-        if a.get("h_off", 0) < 0 or a.get("v_off", 0) < 0:
-            self.losses.add("floating_picture")  # Hangul offsets cannot point left of / above the frame
+            pos["vertOffset"] = _emu_offset(a.get("v_off", 0))
         pic = p.add_picture(item, width=emu_hu(img.cx), height=emu_hu(img.cy), treat_as_char=False,
                             text_wrap=wrap, pos_overrides=pos, char_pr_id_ref=cp)
         om = pic.element.find(f"{HP}outMargin") if hasattr(pic, "element") else None
