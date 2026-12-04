@@ -324,3 +324,29 @@ def test_floating_picture_keeps_placement(tmp_path):
     sec = zipfile.ZipFile(r.output).read("Contents/section0.xml").decode("utf-8")
     assert 'textWrap="SQUARE"' in sec and 'treatAsChar="0"' in sec and 'horzAlign="RIGHT"' in sec
     assert not any(l.feature == "floating_picture" for l in r.losses)
+
+
+def test_floating_picture_left_of_and_above_its_frame(tmp_path):
+    """A negative Word offset stays negative: Hangul writes (and draws) it as unsigned 32-bit."""
+    import base64
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+    body = ('<w:p><w:r><w:drawing><wp:anchor behindDoc="0" allowOverlap="1"><wp:positionH relativeFrom="column">'
+            '<wp:posOffset>-127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>'
+            '-254000</wp:posOffset></wp:positionV><wp:extent cx="914400" cy="914400"/><wp:wrapSquare wrapText="bothSides"/>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill>'
+            '<a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:anchor>'
+            '</w:drawing></w:r><w:r><w:t>그림 옆 글</w:t></w:r></w:p>')
+    src = make_docx(tmp_path / "f.docx", body)
+    with zipfile.ZipFile(src, "a") as z:
+        z.writestr("word/media/i.png", png)
+        z.writestr("word/_rels/document.xml.rels",
+                   '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+                   'relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/'
+                   'officeDocument/2006/relationships/image" Target="media/i.png"/></Relationships>')
+    r = convert(src, tmp_path / "f.hwpx")
+    assert r.ok, r.error
+    sec = zipfile.ZipFile(r.output).read("Contents/section0.xml").decode("utf-8")
+    assert f'horzOffset="{2**32 - 1000}"' in sec and f'vertOffset="{2**32 - 2000}"' in sec
+    assert not any(l.feature == "floating_picture" for l in r.losses)
+    assert hwpx.validate_editor_open_safety(str(r.output)).ok

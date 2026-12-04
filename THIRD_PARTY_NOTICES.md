@@ -5,7 +5,7 @@
 | 소프트웨어 | 판 | 사용권 | 누리집 |
 |---|---|---|---|
 | Python | 3.12 | PSF License | https://www.python.org/ |
-| python-hwpx | 7.0.1 | Apache-2.0 | https://github.com/airmang/python-hwpx |
+| python-hwpx | 7.1.0 | Apache-2.0 | https://github.com/airmang/python-hwpx |
 | lxml (libxml2, libxslt 포함) | 6.1 | BSD-3-Clause (libxml2·libxslt: MIT) | https://lxml.de/ |
 | Pillow | 13.0 | MIT-CMU (HPND) | https://python-pillow.org/ |
 | tkinterdnd2 (tkdnd 포함) | 0.7.0 | MIT (tkdnd: BSD-style) | https://github.com/Eliav2/tkinterdnd2 |
