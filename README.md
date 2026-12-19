@@ -55,9 +55,12 @@
 - 변경 내용 추적(받아들인 최종본으로 바뀜), 덧말, 글자 겹치기
 - 첫 쪽이 아닌 쪽의 감추기, 구역 중간에 바뀌는 머리말·꼬리말
 
-이 컴퓨터에는 워드가 없어서, 결과 .docx는 한/글에서 다시 열어 원본·한/글이 직접 저장한 .docx와 비교해 맞췄습니다. 워드에서 열었을 때의 모양은 따로 확인하지 못했습니다. 중요한 문서는 워드에서 열어 확인해 주세요.
+결과 .docx는 실제 워드에서 열어 쪽 수와 모양을 원본과 비교해 맞췄습니다. 그래도 모든 문서가 원본과 똑같이 나오지는 않습니다(공개 문서 78개 가운데 72개가 원본과 쪽 수가 같았습니다). 중요한 문서는 워드에서 열어 확인해 주세요.
 
 이상한 결과가 나오면 [Issues](https://github.com/airmang/docx2hwpx/issues)에 알려 주세요. 개인정보가 든 문서는 올리지 마세요.
+
+## 개인정보
+이 프로그램은 인터넷에 연결하지 않습니다. 문서와 변환 결과는 내 PC 밖으로 나가지 않고, 사용 기록이나 개인정보를 모으지 않습니다. 자세한 내용은 [PRIVACY.md](PRIVACY.md)에 있습니다.
 
 ## 명령줄 (개발자용)
 ```
@@ -76,6 +79,7 @@ uv pip install -p .venv -e . pytest pyinstaller
 .venv\Scripts\python -m pytest                                     # 시험 (PYTHONUTF8=1)
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1       # dist\워드한글변환기.exe 만들기 + 자체 시험
 ```
+- Microsoft Store용 꾸러미(MSIX): `powershell -ExecutionPolicy Bypass -File packaging\build_msix.ps1` → `out\msix\docx2hwpx_<판>.0_x64.msix`. Windows SDK의 `makeappx.exe`가 있어야 합니다. 스토어에 올릴 때는 파트너 센터의 제품 ID 값을 `-IdentityName`, `-Publisher`, `-PublisherDisplayName`으로 줍니다. 값을 주지 않으면 내 PC에서 시험해 볼 꾸러미가 나옵니다. 스토어는 판 번호 첫 자리가 0인 꾸러미를 받지 않습니다.
 - 창 없는 exe의 점검: `워드한글변환기.exe --selftest 결과.txt [--selftest-docx 시험.docx 또는 시험.hwpx]`
 - GUI는 `src/docx2hwpx/api.py`의 `convert()` 계약만 압니다. 방향은 원본 확장자로 정해집니다.
   - 워드 → 한글: `core.py` → `docx_reader.py`(읽기) → `writer.py`(쓰기)
