@@ -4,12 +4,13 @@
 #       -Publisher "<파트너 센터의 Package/Identity/Publisher, CN=... 꼴>" `
 #       -PublisherDisplayName "<파트너 센터의 PublisherDisplayName>"
 # 값을 주지 않으면 내 PC에서 시험해 볼 꾸러미를 만든다(스토어에는 올릴 수 없다).
+# -DisplayName 은 파트너 센터에 예약한 이름과 같아야 한다(예약 이름에는 ↔ 같은 글자를 쓸 수 없다).
 # 스토어에 올리는 꾸러미는 서명하지 않는다. 스토어가 심사 뒤에 서명한다.
 param(
     [string]$IdentityName = "docx2hwpx.dev",
     [string]$Publisher = "CN=docx2hwpx-dev",
     [string]$PublisherDisplayName = "docx2hwpx-dev",
-    [string]$DisplayName = "워드↔한글 변환기"
+    [string]$DisplayName = "워드한글변환기"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
