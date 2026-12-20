@@ -19,7 +19,7 @@ def _font(names, size):
     return ImageFont.load_default()
 
 
-def make_icon(path: Path) -> None:
+def _badge():
     S = 512
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -37,7 +37,22 @@ def make_icon(path: Path) -> None:
     d.polygon([(S // 2 - 34, y - 26), (S // 2 + 6, y - 26), (S // 2 + 6, y - 52), (S // 2 + 58, y),
                (S // 2 + 6, y + 52), (S // 2 + 6, y + 26), (S // 2 - 34, y + 26)],
               fill=(255, 255, 255, 235))
-    img.save(path, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    return img
+
+
+def make_icon(path: Path) -> None:
+    _badge().save(path, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+
+
+def make_store_assets(folder: Path) -> None:
+    """MSIX 꾸러미에 넣는 그림(build_msix.ps1 이 부른다). 이름은 AppxManifest.xml 과 맞춘다."""
+    folder.mkdir(parents=True, exist_ok=True)
+    badge = _badge()
+    for name, size in (("StoreLogo.png", 50), ("Square44x44Logo.png", 44), ("Square150x150Logo.png", 150)):
+        badge.resize((size, size), Image.LANCZOS).save(folder / name)
+    wide = Image.new("RGBA", (310, 150), (0, 0, 0, 0))
+    wide.paste(badge.resize((130, 130), Image.LANCZOS), (90, 10))
+    wide.save(folder / "Wide310x150Logo.png")
 
 
 def make_version(path: Path) -> None:
@@ -64,6 +79,10 @@ def make_version(path: Path) -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--store-assets":
+        make_store_assets(Path(sys.argv[2]))
+        print("wrote store assets")
+        sys.exit(0)
     make_icon(HERE / "app.ico")
     make_version(HERE / "version_info.txt")
     print("wrote app.ico, version_info.txt")

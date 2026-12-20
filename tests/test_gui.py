@@ -81,7 +81,9 @@ def test_status_and_detail():
 
 def test_cli_version(capsys):
     assert cli.main(["--version"]) == 0
-    assert "0.2.0" in capsys.readouterr().out
+    from docx2hwpx import __version__
+
+    assert __version__ in capsys.readouterr().out
 
 
 def test_cli_converts_with_unique_name_and_reports_losses(tmp_path, monkeypatch, capsys):

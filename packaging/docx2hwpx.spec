@@ -27,12 +27,21 @@ a = Analysis(
     noarchive=False,
 )
 pyz = PYZ(a.pure)
-exe = EXE(
-    pyz, a.scripts, a.binaries, a.datas, [],
-    name="워드한글변환기",
+common = dict(
     console=False,
     icon=os.path.join(HERE, "app.ico"),
     version=os.path.join(HERE, "version_info.txt"),
     upx=False,
-    runtime_tmpdir=None,
 )
+if os.environ.get("DOCX2HWPX_ONEDIR") == "1":
+    # 스토어(MSIX)용: 폴더째로 만든다. 꾸러미 안에서는 임시 폴더에 풀지 않아 바로 켜진다.
+    # 꾸러미 안의 실행 파일 이름은 영문으로 둔다(보이는 이름은 매니페스트가 정한다).
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="docx2hwpx", **common)
+    coll = COLLECT(exe, a.binaries, a.datas, name="docx2hwpx", upx=False)
+else:
+    exe = EXE(
+        pyz, a.scripts, a.binaries, a.datas, [],
+        name="워드한글변환기",
+        runtime_tmpdir=None,
+        **common,
+    )
